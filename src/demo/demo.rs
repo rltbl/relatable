@@ -5,7 +5,7 @@ use rltbl::{
 use rltbl_db::values;
 
 use anyhow::Result;
-use rand::{rngs::StdRng, seq::IteratorRandom as _, Rng as _, SeedableRng as _};
+use rand::{rngs::StdRng, seq::IteratorRandom as _, RngExt, SeedableRng as _};
 use rust_decimal::Decimal;
 
 /// Build a demonstration database. Based on <https://github.com/allisonhorst/palmerpenguins>.
@@ -125,10 +125,10 @@ pub async fn create_demo_datatype_table(rltbl: &Relatable, force: &bool) -> Resu
     }
     datatype_table
         .add(&[
-            &DatatypeBuilder::new("decimal")
-                .parent("nonspace")
-                .description("a decimal number")
-                .condition(r"match(-?\d+(\.\d+)?)")
+            &DatatypeBuilder::new("decimal_1")
+                .parent("number")
+                .description("a number with one decimal digit")
+                .condition(r"match(-?\d+.\d?)")
                 .sql_type("NUMERIC")
                 .format("%.1f")
                 .build()?,

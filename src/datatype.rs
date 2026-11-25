@@ -49,7 +49,7 @@ impl Default for Datatype {
             order: Default::default(),
             datatype: Default::default(),
             description: Default::default(),
-            parent: "text".to_owned(),
+            parent: "any".to_string(),
             condition: Default::default(),
             sql_type: Default::default(),
             format: Default::default(),
@@ -232,7 +232,7 @@ impl Datatype {
                         column.table.clone(),
                         column.column.clone(),
                         format!("datatype:{}", self.datatype),
-                        format!("{} must be a {}", column.column, self.datatype),
+                        format!("{} must be {}", column.column, self.description),
                         condition.to_string(),
                     ]
                     .iter()
@@ -245,9 +245,33 @@ impl Datatype {
                         ));
                         params.extend(rows.iter().map(|row| DbValue::from(**row)));
                     }
-                    sql.push_str(r#" RETURNING 1 AS "inserted""#);
+                    sql.push_str(r#" RETURNING message_id, value"#);
                     // tracing::debug!("running {sql} with {params:?}");
                     let rows = rltbl.pool.query(&sql, params).await?;
+
+                    // Suggest trimmed value.
+                    if self.datatype == "trimmed" {
+                        for row in &rows.rows {
+                            let message_id =
+                                row.get("message_id").unwrap().as_i32().unwrap_or_default();
+                            let value = row
+                                .get("value")
+                                .and_then(|v| Some(v.to_string()))
+                                .unwrap_or_default();
+                            let trimmed = value.trim();
+                            if trimmed != value {
+                                rltbl
+                                    .pool
+                                    .update(
+                                        "message",
+                                        &["message_id", "suggestion"],
+                                        &[row! { "message_id" => message_id, "suggestion" => trimmed }],
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
+
                     messages_were_added = rows.len() > 0;
                 }
             }
@@ -296,34 +320,58 @@ impl Datatypes {
     pub fn builtins() -> Self {
         Datatypes {
             map: [
-                DatatypeBuilder::new("text")
-                    .description("any text")
+                DatatypeBuilder::new("any")
+                    .description("any string")
                     .parent("")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
                 DatatypeBuilder::new("empty")
                     .description("the empty string")
-                    .parent("text")
+                    .parent("any")
                     .condition("equals('')")
                     .build()
                     .unwrap(),
-                DatatypeBuilder::new("line")
-                    .description("a line of text")
-                    .parent("text")
-                    .condition(r"match([^\n]+)")
+                DatatypeBuilder::new("text")
+                    .description("any string except the empty string")
+                    .parent("any")
+                    .condition(r"match(.+)")
                     .build()
                     .unwrap(),
-                DatatypeBuilder::new("trimmed_line")
-                    .description("a line of text that deos not begin or end with whitespace")
+                DatatypeBuilder::new("trimmed")
+                    .description("text that does not begin or end with whitespace")
+                    .parent("text")
+                    .condition(r"match(\S(.*\S)?)")
+                    .build()
+                    .unwrap(),
+                DatatypeBuilder::new("line")
+                    .description("a trimmed line of text")
+                    .parent("trimmed")
+                    .condition(r"match(\S([^\n]*\S)?)")
+                    .build()
+                    .unwrap(),
+                DatatypeBuilder::new("paragraph")
+                    .description("one or more sentences")
                     .parent("line")
-                    .condition(r"match(\S([^\n]*\S)*)")
+                    .condition(r"match(\S([^\n]*\S)?)")
+                    .build()
+                    .unwrap(),
+                DatatypeBuilder::new("sentence")
+                    .description("a sentence")
+                    .parent("paragraph")
+                    .condition(r"match(\S([^\n]*\S)?)")
+                    .build()
+                    .unwrap(),
+                DatatypeBuilder::new("phrase")
+                    .description("one or more words")
+                    .parent("line")
+                    .condition(r"match(\S([^\n]*\S)?)")
                     .build()
                     .unwrap(),
                 DatatypeBuilder::new("nonspace")
                     .description("text without whitespace")
-                    .parent("trimmed_line")
-                    .condition(r"match([^\s]+)")
+                    .parent("line")
+                    .condition(r"match(\S+)")
                     .build()
                     .unwrap(),
                 DatatypeBuilder::new("word")
@@ -332,11 +380,25 @@ impl Datatypes {
                     .condition(r"match(\w+)")
                     .build()
                     .unwrap(),
+                DatatypeBuilder::new("number")
+                    .description("a number")
+                    .parent("nonspace")
+                    .sql_type("REAL")
+                    .condition(r"match(-?\d+(\.\d+)?)")
+                    .build()
+                    .unwrap(),
                 DatatypeBuilder::new("integer")
                     .description("an integer")
-                    .parent("nonspace")
+                    .parent("number")
                     .sql_type("INTEGER")
                     .condition(r"match(-?\d+)")
+                    .build()
+                    .unwrap(),
+                DatatypeBuilder::new("decimal")
+                    .description("a decimal number")
+                    .parent("number")
+                    .sql_type("REAL")
+                    .condition(r"match(-?\d+\.\d+)")
                     .build()
                     .unwrap(),
             ]
@@ -545,8 +607,8 @@ mod tests {
         expected.insert(
             "float".to_string(),
             Datatype {
-                id: 8,
-                order: 8000,
+                id: 14,
+                order: 14000,
                 datatype: "float".to_string(),
                 parent: "word".to_string(),
                 sql_type: "REAL".to_string(),
@@ -572,8 +634,8 @@ mod tests {
 
         let test = DatatypeBuilder::new("test")
             .description("test datatype")
-            .id(8)
-            .order(8000)
+            .id(14)
+            .order(14000)
             .build()
             .unwrap();
         table.add(&[&test]).await?;
@@ -619,10 +681,12 @@ mod tests {
             ancestors,
             vec![
                 datatypes.get("integer").unwrap(),
+                datatypes.get("number").unwrap(),
                 datatypes.get("nonspace").unwrap(),
-                datatypes.get("trimmed_line").unwrap(),
                 datatypes.get("line").unwrap(),
+                datatypes.get("trimmed").unwrap(),
                 datatypes.get("text").unwrap(),
+                datatypes.get("any").unwrap(),
             ]
         );
         Ok(())

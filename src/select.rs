@@ -2,7 +2,7 @@
 //!
 //! This is [relatable](crate) (rltbl::[select](crate::select)).
 
-use crate as rltbl;
+use crate::{self as rltbl, structure::Structure};
 use rltbl::{
     core::{Relatable, RelatableError, DEFAULT_LIMIT},
     site::{Page, Tab},
@@ -10,12 +10,16 @@ use rltbl::{
 };
 use rltbl_db::{IntoValue, JsonValue, Value as DbValue};
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use enquote::unquote;
 use indexmap::IndexMap;
+use petgraph::{algo::astar, graphmap::UnGraphMap};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt::Display,
+};
 
 /// Represents a SELECT statement.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -325,16 +329,8 @@ impl Select {
             };
         }
         for join in &self.joins {
-            match join {
-                Join::LeftJoin {
-                    left_table,
-                    right_table,
-                    ..
-                } => {
-                    insert_when_non_empty(&mut tables, &left_table);
-                    insert_when_non_empty(&mut tables, &right_table);
-                }
-            };
+            insert_when_non_empty(&mut tables, &join.left_table);
+            insert_when_non_empty(&mut tables, &join.right_table);
         }
         for filter in &self.filters {
             insert_when_non_empty(&mut tables, &filter.get_table());
@@ -426,7 +422,8 @@ impl Select {
         right_table: &str,
         right_column: &str,
     ) -> &Self {
-        self.joins.push(Join::LeftJoin {
+        self.joins.push(Join {
+            join_type: JoinType::LeftJoin,
             left_table: left_table.to_string(),
             left_column: left_column.to_string(),
             right_table: right_table.to_string(),
@@ -889,7 +886,7 @@ impl Select {
             let (filter_sql, mut filter_params) = filter.to_sql(&mut sql_param_gen)?;
             // If the select is using the text view, the query parameters must all be changed
             // to text:
-            if self.view_name == format!("{}_text_view", self.table_name) {
+            if self.view_name == format!("{}_text", self.table_name) {
                 filter_params = filter_params
                     .iter()
                     .map(|param| match param {
@@ -980,7 +977,7 @@ impl Select {
 
         // If the select is using the text view, the query parameters must all be changed
         // to text:
-        if self.view_name == format!("{}_text_view", self.table_name) {
+        if self.view_name == format!("{}_text", self.table_name) {
             params = params
                 .iter()
                 .map(|param| match param {
@@ -1096,7 +1093,15 @@ impl Select {
         }
     }
 
-    pub fn to_page(&self, root: &str, path: &str, tabs: &Vec<String>) -> Result<Page> {
+    pub fn to_page(
+        &self,
+        root: &str,
+        path: &str,
+        tableset: &str,
+        group_name: &str,
+        tab_groups: &[String],
+        tabs: &[String],
+    ) -> Result<Page> {
         tracing::trace!("Select::to_page({root}, {path})");
         let base = format!("{root}/{path}");
         let mut formats = IndexMap::new();
@@ -1108,7 +1113,24 @@ impl Select {
             "JSON (Pretty)".to_string(),
             self.to_url(&base, &Format::PrettyJson)?,
         );
-        let tabs = tabs
+
+        let tab_groups: Vec<Tab> = tab_groups
+            .iter()
+            .map(|t| {
+                let mut s = self.clone();
+                s.table_name = t.clone();
+                let mut c = s.clone();
+                c.select_expression("count()", "count");
+                Tab {
+                    table: t.clone(),
+                    active: (t.as_str() == group_name),
+                    url: s.to_url(&base, &Format::Default).unwrap(),
+                    count: c.to_url(&base, &Format::ValueJson).unwrap(),
+                }
+            })
+            .collect();
+
+        let tabs: Vec<Tab> = tabs
             .iter()
             .map(|t| {
                 let mut s = self.clone();
@@ -1127,6 +1149,8 @@ impl Select {
         Ok(Page {
             path: path.to_string(),
             formats,
+            tableset: tableset.to_string(),
+            tab_groups,
             tabs,
         })
     }
@@ -1204,35 +1228,41 @@ impl SelectField {
 }
 
 /// Represents a database join
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Join {
-    LeftJoin {
-        left_table: String,
-        left_column: String,
-        right_table: String,
-        right_column: String,
-    },
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum JoinType {
+    #[default]
+    Join,
+    LeftJoin,
+}
+
+impl Display for JoinType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JoinType::Join => write!(f, "JOIN"),
+            JoinType::LeftJoin => write!(f, "LEFT JOIN"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Join {
+    join_type: JoinType,
+    left_table: String,
+    left_column: String,
+    right_table: String,
+    right_column: String,
 }
 
 impl Join {
     pub fn to_sql(&self) -> String {
-        match self {
-            Join::LeftJoin {
-                left_table,
-                left_column,
-                right_table,
-                right_column,
-            } => {
-                let (t, lt, lc, rt, rc) = (
-                    &right_table,
-                    &left_table,
-                    &left_column,
-                    &right_table,
-                    &right_column,
-                );
-                format!(r#"LEFT JOIN "{t}" ON "{lt}"."{lc}" = "{rt}"."{rc}""#)
-            }
-        }
+        format!(
+            r#"{op} "{rt}" ON "{lt}"."{lc}" = "{rt}"."{rc}""#,
+            op = self.join_type,
+            lt = self.left_table,
+            lc = self.left_column,
+            rt = self.right_table,
+            rc = self.right_column,
+        )
     }
 }
 
@@ -1778,117 +1808,208 @@ pub fn render_values(
     Ok((format!("({})", sql_params.join(", ")), values))
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edge {
+    left_table: String,
+    left_column: String,
+    right_table: String,
+    right_column: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Edges {
+    edges: HashSet<Edge>,
+}
+
+impl Edges {
+    pub fn insert(
+        &mut self,
+        left_table: &str,
+        left_column: &str,
+        right_table: &str,
+        right_column: &str,
+    ) -> &mut Self {
+        let edge = Edge {
+            left_table: left_table.to_string(),
+            left_column: left_column.to_string(),
+            right_table: right_table.to_string(),
+            right_column: right_column.to_string(),
+        };
+        self.edges.insert(edge);
+        self
+    }
+
+    pub fn graph(&self) -> UnGraphMap<&str, ()> {
+        UnGraphMap::<&str, ()>::from_edges(
+            self.edges
+                .iter()
+                .map(|e| (e.left_table.as_str(), e.right_table.as_str())),
+        )
+    }
+
+    pub fn join(&self, first_table: &str, second_table: &str) -> Option<Join> {
+        for edge in &self.edges {
+            if edge.left_table == first_table && edge.right_table == second_table {
+                return Some(Join {
+                    join_type: JoinType::Join,
+                    left_table: edge.left_table.clone(),
+                    left_column: edge.left_column.clone(),
+                    right_table: edge.right_table.clone(),
+                    right_column: edge.right_column.clone(),
+                });
+            } else if edge.left_table == second_table && edge.right_table == first_table {
+                return Some(Join {
+                    join_type: JoinType::Join,
+                    left_table: edge.right_table.clone(),
+                    left_column: edge.right_column.clone(),
+                    right_table: edge.left_table.clone(),
+                    right_column: edge.left_column.clone(),
+                });
+            }
+        }
+        None
+    }
+}
+
 pub async fn joined_query(
     rltbl: &Relatable,
     tableset_name: &str,
     select: &Select,
 ) -> Result<Select> {
-    let tables = select.get_tables();
-    if tables.len() == 1 {
+    tracing::info!("joined_query({tableset_name}, {select:?})");
+
+    // If there's no tableset, return an error.
+    let sql = r#"SELECT * FROM "tableset" WHERE tableset = $1"#;
+    let db_rows = match rltbl.pool.query(&sql, [tableset_name]).await {
+        Ok(rows) => rows,
+        Err(error) => return Err(error.into()),
+    };
+    if db_rows.is_empty() {
+        return Err(anyhow!("No entries for tableset '{tableset_name}'"));
+    }
+
+    // If there are no filters, there's nothing to join.
+    if select.filters.is_empty() {
         return Ok(select.clone());
     }
 
-    let tables: Vec<DbValue> = tables.into_iter().map(|x| DbValue::from(x)).collect();
-    let mut sql_param = sql::SqlParam::new(&rltbl.pool.syntax().name());
+    // If there are no other tables filtered, there's nothing to join.
+    let filter_tables: HashSet<String> = select
+        .filters
+        .iter()
+        .map(|f| f.get_table())
+        .filter(|f| !f.is_empty() && f != &select.table_name)
+        .collect();
 
-    let sql = format!(
-        r#"WITH RECURSIVE ancestors(_order, left_table, left_column, right_table, right_column) AS (
-      SELECT _order, left_table, left_column, right_table, right_column
-      FROM tableset
-      WHERE right_table IN ({bindings_1})
-      UNION
-      SELECT t._order, t.left_table, t.left_column, t.right_table, t.right_column
-      FROM ancestors AS a
-      JOIN tableset AS t ON a.left_table = t.right_table
-      WHERE t.tableset = '{tableset_name}'
-    )
-    SELECT *
-    FROM ancestors
-    WHERE _order >= (SELECT MIN(_order) FROM ancestors WHERE left_table IN ({bindings_2}))
-      AND _order <= (SELECT MAX(_order) FROM ancestors WHERE right_table IN ({bindings_3}))
-    ORDER BY _order"#,
-        bindings_1 = sql_param.get_as_list(tables.len()),
-        bindings_2 = sql_param.get_as_list(tables.len()),
-        bindings_3 = sql_param.get_as_list(tables.len()),
-    );
-    tracing::info!("SQL {sql}");
-    let mut params = tables.clone();
-    params.extend(tables.clone());
-    params.extend(tables.clone());
-    tracing::info!("PARAMS {params:?}");
-    let db_rows = rltbl.pool.query(&sql, params).await?;
-    tracing::info!(
-        "TABLESET {} {db_rows:?}",
-        select.to_url("", &Format::Default)?
-    );
-    println!(
-        "TABLESET {} {db_rows:?}",
-        select.to_url("", &Format::Default)?
-    );
-    if db_rows.len() == 0 {
-        return Err(RelatableError::ConfigError(format!("empty tableset")).into());
+    // If filter_tables is empty, there's nothing to join,
+    // except maybe a view to its table.
+    if filter_tables.is_empty() {
+        if !select.view_name.is_empty() && select.table_name != select.view_name {
+            // lines.push(format!("JOIN {} USING (_id)", select.table_name));
+            let mut output = select.clone();
+            output.joins = vec![Join {
+                join_type: JoinType::Join,
+                left_table: select.view_name.clone(),
+                left_column: "_id".to_string(),
+                right_table: select.table_name.clone(),
+                right_column: "_id".to_string(),
+            }];
+            return Ok(output);
+        } else {
+            return Ok(select.clone());
+        }
     }
 
-    let limit = select.limit;
-    let mut inner = select.clone();
-    inner.select = vec![];
-    let table_name = inner.table_name.clone();
-    let view_name = inner.view_name.clone();
+    // Build an undirected graph using the "from" relations between tables.
+    let schema = rltbl.schema().await?;
+    let mut edges = Edges::default();
+    for column in schema.columns.iter() {
+        for structure in column.structure.iter() {
+            match structure {
+                Structure::From(from_table, from_column) => {
+                    let from_table = from_table.clone().unwrap_or(column.table.clone());
+                    edges.insert(&from_table, &from_column, &column.table, &column.column);
+                }
+                _ => (),
+            }
+        }
+    }
+    let graph = edges.graph();
+
+    // Find a path from the display table to every filter table.
+    let display_table = &select.table_name;
+
+    let mut paths = Vec::new();
+    for filter_table in &filter_tables {
+        let node_map = astar(&graph, filter_table, |f| f == display_table, |_| 1, |_| 0);
+        match node_map {
+            Some(node_map) => paths.push(node_map.1),
+            None => {
+                return Err(anyhow!(
+                    "No path from '{display_table}' to '{filter_table}'"
+                ))
+            }
+        }
+    }
+    paths.sort();
+
+    let mut joined: HashSet<String> = HashSet::new();
+    let mut joins: Vec<Join> = Vec::new();
+
+    // Maybe we join a view to its table.
+    if !select.view_name.is_empty() && select.table_name != select.view_name {
+        joins.push(Join {
+            join_type: JoinType::Join,
+            left_table: select.view_name.clone(),
+            left_column: "_id".to_string(),
+            right_table: select.table_name.clone(),
+            right_column: "_id".to_string(),
+        });
+    };
+
+    // For each path from display to filter,
+    // try to add to the list of joins.
+    for path in paths {
+        let mut path = path;
+        path.reverse();
+        let mut prev = path.remove(0);
+        for next in path {
+            let join = edges.join(prev, next);
+            if let Some(join) = join {
+                if !joined.contains(&next.to_string()) {
+                    joined.insert(next.to_string());
+                    joins.push(join);
+                }
+            } else {
+                return Err(anyhow!("failed to join '{prev}' to '{next}'"));
+            }
+            prev = next;
+        }
+    }
 
     let pkey = "_id".to_string();
-    inner.select_table_column(&table_name, &pkey);
-
-    // Find the primary key for this table.
-    // let mut pkey = String::new();
-    // for json_row in json_rows.clone() {
-    //     if table_name == json_row.get_string("left_table").unwrap() {
-    //         pkey = json_row.get_string("left_column").unwrap();
-    //         inner.select_table_column(&table_name, &pkey);
-    //         // println!("FOUND PKEY in {json_row:?}");
-    //     }
-    // }
-    // if table_name == json_rows.last().unwrap().get_string("right_table").unwrap() {
-    // }
-    //     inner.order_by(&pkey);
-    // } else {
-    //     inner.limit = 0;
-    // }
-    inner.order_by = vec![];
-    inner.limit = 0;
+    let mut inner = select.clone();
     inner.view_name = String::new();
-    let db_row = db_rows.first().unwrap();
-    inner.table_name = db_row.get("left_table").unwrap().to_string();
-    let mut joined = HashSet::new();
-    for db_row in db_rows.iter() {
-        let left_table = db_row.get("left_table").unwrap().to_string();
-        let right_table = db_row.get("right_table").unwrap().to_string();
-        if &left_table == "" || &right_table == "" {
-            continue;
-        }
-        if joined.contains(&right_table) {
-            continue;
-        }
-        joined.insert(right_table.clone());
-        inner.left_join(
-            &left_table,
-            &db_row.get("left_column").unwrap().to_string(),
-            &right_table,
-            &db_row.get("right_column").unwrap().to_string(),
-        );
-    }
-    let (sql, params) = inner.to_sql(&rltbl.pool.syntax().name()).unwrap();
-    tracing::warn!("SQL {sql} PARAMS {params:?}");
-    Ok(Select {
-        table_name,
-        view_name,
+    inner.select = vec![SelectField::Column {
+        table: select.table_name.clone(),
+        column: pkey.clone(),
+        alias: String::new(),
+    }];
+    inner.joins = joins;
+    let output = Select {
+        table_name: select.table_name.clone(),
+        view_name: select.view_name.clone(),
+        select: select.select.clone(),
         filters: vec![Filter::InSubquery {
-            table: String::new(),
+            table: select.table_name.clone(),
             column: pkey.clone(),
-            subquery: inner.clone(),
+            subquery: inner,
         }],
-        limit,
+        order_by: select.order_by.clone(),
         ..Default::default()
-    })
+    };
+
+    Ok(output)
 }
 
 // Tests
@@ -2996,7 +3117,6 @@ WHERE "study_name" {output_symbol} ({sql_param_1}, {sql_param_2})"#
                 .limit(&0)
                 .filters(&vec![format!("sample_number {input_symbol} (1, 2)")])
                 .unwrap();
-            println!("SELECT {select:?}");
             let (sql, params) = select.to_sql(&rltbl.pool.syntax().name()).unwrap();
             assert_eq!(
                 sql,
@@ -3027,316 +3147,159 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
     #[tokio::test]
     async fn test_tablesets() -> Result<()> {
         let rltbl = RelatableBuilder::test("test_tablesets").init(true).await?;
-        let sql_param = SqlParam::new(&rltbl.pool.syntax().name()).next();
-        let base = "http://example.com/combined";
-        let empty: Vec<DbValue> = vec![];
+        let dataset = crate::demo::vaccine::Dataset::generate(1, 1);
+        dataset.build(&rltbl).await?;
 
-        // Create five tables:
-        //   / B \
-        // A       B2C - D
-        //   \ C /
-        let insert_sql = r#"INSERT INTO "t1"("c1") VALUES
-('A'), ('B'), ('C'), ('B2C'), ('D')"#;
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let select = Select::from("participant");
+        let expected = select.clone();
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "nothing to filter");
 
-        let drop_sql = r#"DROP TABLE IF EXISTS "A""#;
-        let create_sql = r#"CREATE TABLE "A" (
-    _id INTEGER,
-    _order INTEGER,
-    "a" TEXT PRIMARY KEY
-)"#;
-        let insert_sql = r#"INSERT INTO "A" VALUES
-(1, 1000, '1'),
-(2, 2000, '2'),
-(3, 3000, '3')"#;
-        rltbl.pool.execute(drop_sql, ()).await.unwrap();
-        rltbl.pool.execute(create_sql, ()).await.unwrap();
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let mut select = Select::from("participant");
+        select.where_eq("participant_id", 1)?;
+        let expected = select.clone();
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "nothing to join");
 
-        let drop_sql = r#"DROP TABLE IF EXISTS "B""#;
-        let create_sql = r#"CREATE TABLE "B" (
-    _id INTEGER,
-    _order INTEGER,
-    "a" TEXT,
-    "b" TEXT PRIMARY KEY
-)"#;
-        let insert_sql = r#"INSERT INTO "B" VALUES
-(1, 1000, '1', 'i'),
-(2, 2000, '2', 'ii'),
-(3, 3000, '3', 'iii')"#;
-        rltbl.pool.execute(drop_sql, ()).await.unwrap();
-        rltbl.pool.execute(create_sql, ()).await.unwrap();
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let mut select = Select::from("participant");
+        select.view_name = "participant_text".to_string();
+        select.where_eq("participant_id", 1)?;
+        let mut expected = select.clone();
+        expected.joins = vec![Join {
+            join_type: JoinType::Join,
+            left_table: "participant_text".to_string(),
+            left_column: "_id".to_string(),
+            right_table: "participant".to_string(),
+            right_column: "_id".to_string(),
+        }];
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "join text view to self");
 
-        let drop_sql = r#"DROP TABLE IF EXISTS "C""#;
-        let create_sql = r#"CREATE TABLE "C" (
-    _id INTEGER,
-    _order INTEGER,
-    "a" TEXT,
-    "c" TEXT PRIMARY KEY
-)"#;
-        let insert_sql = r#"INSERT INTO "C" VALUES
-(1, 1000, '1', 'x'),
-(2, 2000, '2', 'y'),
-(3, 3000, '3', 'z')"#;
-        rltbl.pool.execute(drop_sql, ()).await.unwrap();
-        rltbl.pool.execute(create_sql, ()).await.unwrap();
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let mut select = Select::from("participant");
+        select.table_eq("specimen", "specimen_id", 1)?;
+        let mut inner = select.clone();
+        inner.select_table_column("participant", "_id");
+        inner.joins = vec![Join {
+            join_type: JoinType::Join,
+            left_table: "participant".to_string(),
+            left_column: "participant_id".to_string(),
+            right_table: "specimen".to_string(),
+            right_column: "participant_id".to_string(),
+        }];
+        let mut expected = Select::from("participant");
+        expected.is_in_subquery("_id", &inner);
+        expected.limit = 0;
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "join participant to specimen");
 
-        let drop_sql = r#"DROP TABLE IF EXISTS "B2C""#;
-        let create_sql = r#"CREATE TABLE "B2C" (
-    _id INTEGER,
-    _order INTEGER,
-    "b" TEXT,
-    "c" TEXT
-)"#;
-        let insert_sql = r#"INSERT INTO "B2C" VALUES
-(1, 1000, 'i', 'x'),
-(2, 2000, 'ii', 'y'),
-(3, 3000, 'iii', 'z')"#;
-        rltbl.pool.execute(drop_sql, ()).await.unwrap();
-        rltbl.pool.execute(create_sql, ()).await.unwrap();
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let mut select = Select::from("participant");
+        select.table_eq("data", "data_id", 1)?;
+        let mut inner = select.clone();
+        inner.select_table_column("participant", "_id");
+        inner.joins = vec![Join {
+            join_type: JoinType::Join,
+            left_table: "participant".to_string(),
+            left_column: "participant_id".to_string(),
+            right_table: "data".to_string(),
+            right_column: "participant_id".to_string(),
+        }];
+        let mut expected = Select::from("participant");
+        expected.is_in_subquery("_id", &inner);
+        expected.limit = 0;
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "join participant to data");
 
-        let drop_sql = r#"DROP TABLE IF EXISTS "D""#;
-        let create_sql = r#"CREATE TABLE "D" (
-    _id INTEGER,
-    _order INTEGER,
-    "b" TEXT,
-    "d" TEXT PRIMARY KEY
-)"#;
-        let insert_sql = r#"INSERT INTO "D" VALUES
-(1, 1000, 'i', 'a'),
-(2, 2000, 'ii', 'b'),
-(3, 3000, 'iii', 'c')"#;
-        rltbl.pool.execute(drop_sql, ()).await.unwrap();
-        rltbl.pool.execute(create_sql, ()).await.unwrap();
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let mut select = Select::from("participant");
+        select.table_eq("investigation", "investigation_id", 1)?;
+        let mut inner = select.clone();
+        inner.select_table_column("participant", "_id");
+        inner.joins = vec![
+            Join {
+                join_type: JoinType::Join,
+                left_table: "participant".to_string(),
+                left_column: "arm_id".to_string(),
+                right_table: "arm".to_string(),
+                right_column: "arm_id".to_string(),
+            },
+            Join {
+                join_type: JoinType::Join,
+                left_table: "arm".to_string(),
+                left_column: "investigation_id".to_string(),
+                right_table: "investigation".to_string(),
+                right_column: "investigation_id".to_string(),
+            },
+        ];
+        let mut expected = Select::from("participant");
+        expected.is_in_subquery("_id", &inner);
+        expected.limit = 0;
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "join participant to investigation");
 
-        // Create the tablset table.
-        let drop_sql = r#"DROP TABLE IF EXISTS "tableset""#;
-        let pkey_clause = match rltbl.pool.syntax().name() {
-            "sqlite" => "INTEGER PRIMARY KEY AUTOINCREMENT",
-            "postgres" => "SERIAL PRIMARY KEY",
-            _ => unimplemented!(),
-        };
-        let create_sql = format!(
-            r#"CREATE TABLE tableset (
-              _id {pkey_clause},
-              _order INTEGER UNIQUE,
-              tableset TEXT,
-              left_table TEXT,
-              left_column TEXT,
-              right_table TEXT,
-              right_column TEXT
-            )"#
-        );
-        let insert_sql = r#"INSERT INTO "tableset" VALUES
-              (1, 1000, 'combined', NULL, NULL, 'A', 'a'),
-              (2, 2000, 'combined', 'A', 'a', 'B', 'a'),
-              (3, 3000, 'combined', 'A', 'a', 'C', 'a'),
-              (4, 4000, 'combined', 'B', 'b', 'B2C', 'b'),
-              (5, 5000, 'combined', 'C', 'c', 'B2C', 'c'),
-              (7, 7000, 'combined', 'B', 'b', 'D', 'b')
-            "#;
-        rltbl.pool.execute(drop_sql, ()).await.unwrap();
-        rltbl.pool.execute(&create_sql, ()).await.unwrap();
-        rltbl.pool.execute(insert_sql, ()).await.unwrap();
+        let mut select = Select::from("participant");
+        select.table_eq("arm", "arm_id", 1)?;
+        select.table_eq("specimen", "specimen_id", 1)?;
+        let mut inner = select.clone();
+        inner.select_table_column("participant", "_id");
+        inner.joins = vec![
+            Join {
+                join_type: JoinType::Join,
+                left_table: "participant".to_string(),
+                left_column: "arm_id".to_string(),
+                right_table: "arm".to_string(),
+                right_column: "arm_id".to_string(),
+            },
+            Join {
+                join_type: JoinType::Join,
+                left_table: "participant".to_string(),
+                left_column: "participant_id".to_string(),
+                right_table: "specimen".to_string(),
+                right_column: "participant_id".to_string(),
+            },
+        ];
+        let mut expected = Select::from("participant");
+        expected.is_in_subquery("_id", &inner);
+        expected.limit = 0;
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        assert_eq!(expected, actual, "join participant to arm and specimen");
 
-        // Just query for the B table.
-        let url = "http://example.com/combined/B";
-        let query_params = from_value(json!({})).unwrap();
-        let inner = Select::from_path_and_query("B", &query_params, &rltbl).await;
-        let select = joined_query(&rltbl, "combined", &inner).await.unwrap();
-        assert_eq!(url, select.to_url(&base, &Format::Default).unwrap());
-        let (sql, params) = select.to_sql(&rltbl.pool.syntax().name()).unwrap();
+        let mut select = Select::from("participant");
+        select.table_eq("investigation", "investigation_id", 1)?;
+        select.table_eq("arm", "arm_id", 1)?;
+        select.table_eq("specimen", "specimen_id", 1)?;
+        let mut inner = select.clone();
+        inner.select_table_column("participant", "_id");
+        inner.joins = vec![
+            Join {
+                join_type: JoinType::Join,
+                left_table: "participant".to_string(),
+                left_column: "arm_id".to_string(),
+                right_table: "arm".to_string(),
+                right_column: "arm_id".to_string(),
+            },
+            Join {
+                join_type: JoinType::Join,
+                left_table: "arm".to_string(),
+                left_column: "investigation_id".to_string(),
+                right_table: "investigation".to_string(),
+                right_column: "investigation_id".to_string(),
+            },
+            Join {
+                join_type: JoinType::Join,
+                left_table: "participant".to_string(),
+                left_column: "participant_id".to_string(),
+                right_table: "specimen".to_string(),
+                right_column: "participant_id".to_string(),
+            },
+        ];
+        let mut expected = Select::from("participant");
+        expected.is_in_subquery("_id", &inner);
+        expected.limit = 0;
+        let actual = joined_query(&rltbl, "vaccine", &select).await?;
         assert_eq!(
-            sql,
-            r#"SELECT *
-FROM "B"
-ORDER BY "B"._order ASC
-LIMIT 100"#
+            expected, actual,
+            "join participant to investigation and arm and specimen"
         );
-        assert_eq!(params, empty);
-        let (sql, params) = select.to_sql_count(&rltbl.pool.syntax().name()).unwrap();
-        rltbl.pool.execute(&sql, params.clone()).await.unwrap();
-        assert_eq!(
-            sql,
-            r#"SELECT COUNT(1) AS "count"
-FROM "B""#
-        );
-        assert_eq!(params, empty);
-        rltbl.pool.execute(&sql, params).await.unwrap();
 
-        // Filter the B table by one of its own columns.
-        let url = "http://example.com/combined/B?B.b=eq.i";
-        let query_params = from_value(json!({"B.b": "eq.i"})).unwrap();
-        let inner = Select::from_path_and_query("B", &query_params, &rltbl).await;
-
-        let select = joined_query(&rltbl, "combined", &inner).await.unwrap();
-        assert_eq!(url, select.to_url(&base, &Format::Default).unwrap());
-        let (sql, params) = select.to_sql(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT *
-FROM "B"
-WHERE "B"."b" = {sql_param}
-ORDER BY "B"._order ASC
-LIMIT 100"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-        let (sql, params) = select.to_sql_count(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT COUNT(1) AS "count"
-FROM "B"
-WHERE "B"."b" = {sql_param}"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-
-        // Filter the A table by one of the columns from B.
-        let url = "http://example.com/combined/A?B.b=eq.i";
-        let query_params = from_value(json!({"B.b": "eq.i"})).unwrap();
-        let inner = Select::from_path_and_query("A", &query_params, &rltbl).await;
-        let select = joined_query(&rltbl, "combined", &inner).await.unwrap();
-        assert_eq!(url, inner.to_url(&base, &Format::Default).unwrap());
-        let (sql, params) = select.to_sql(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT *
-FROM "A"
-WHERE "_id" IN (
-  SELECT
-    "A"."_id"
-  FROM "A"
-  LEFT JOIN "B" ON "A"."a" = "B"."a"
-  WHERE "B"."b" = {sql_param}
-)
-ORDER BY "A"._order ASC
-LIMIT 100"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-        let (sql, params) = select.to_sql_count(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT COUNT(1) AS "count"
-FROM "A"
-WHERE "_id" IN (
-  SELECT
-    "A"."_id"
-  FROM "A"
-  LEFT JOIN "B" ON "A"."a" = "B"."a"
-  WHERE "B"."b" = {sql_param}
-)"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-
-        // Filter the B2C table by one of the columns from B.
-        let url = "http://example.com/combined/B2C?B.b=eq.i";
-        let query_params = from_value(json!({"B.b": "eq.i"})).unwrap();
-        let inner = Select::from_path_and_query("B2C", &query_params, &rltbl).await;
-        let select = joined_query(&rltbl, "combined", &inner).await.unwrap();
-        assert_eq!(url, inner.to_url(&base, &Format::Default).unwrap());
-        let (sql, params) = select.to_sql(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT *
-FROM "B2C"
-WHERE "_id" IN (
-  SELECT
-    "B2C"."_id"
-  FROM "B"
-  LEFT JOIN "B2C" ON "B"."b" = "B2C"."b"
-  WHERE "B"."b" = {sql_param}
-)
-ORDER BY "B2C"._order ASC
-LIMIT 100"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-        let (sql, params) = select.to_sql_count(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT COUNT(1) AS "count"
-FROM "B2C"
-WHERE "_id" IN (
-  SELECT
-    "B2C"."_id"
-  FROM "B"
-  LEFT JOIN "B2C" ON "B"."b" = "B2C"."b"
-  WHERE "B"."b" = {sql_param}
-)"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-
-        // Filter the D table by one of the columns from B.
-        let url = "http://example.com/combined/D?B.b=eq.i";
-        let query_params = from_value(json!({"B.b": "eq.i"})).unwrap();
-        let inner = Select::from_path_and_query("D", &query_params, &rltbl).await;
-        let select = joined_query(&rltbl, "combined", &inner).await.unwrap();
-        assert_eq!(url, inner.to_url(&base, &Format::Default).unwrap());
-        let (sql, params) = select.to_sql(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT *
-FROM "D"
-WHERE "_id" IN (
-  SELECT
-    "D"."_id"
-  FROM "B"
-  LEFT JOIN "D" ON "B"."b" = "D"."b"
-  WHERE "B"."b" = {sql_param}
-)
-ORDER BY "D"._order ASC
-LIMIT 100"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-        let (sql, params) = select.to_sql_count(&rltbl.pool.syntax().name()).unwrap();
-        assert_eq!(
-            sql,
-            format!(
-                r#"SELECT COUNT(1) AS "count"
-FROM "D"
-WHERE "_id" IN (
-  SELECT
-    "D"."_id"
-  FROM "B"
-  LEFT JOIN "D" ON "B"."b" = "D"."b"
-  WHERE "B"."b" = {sql_param}
-)"#
-            )
-        );
-        assert_eq!(params, vec!["i".into()]);
-        rltbl.pool.execute(&sql, params).await.unwrap();
-
-        // Filter the C table by one of the columns from B,
-        // This should cause joined_query() to return an error.
-        // let url = "http://example.com/combined/C?B.b=eq.i";
-        let query_params = from_value(json!({"B.b": "eq.i"})).unwrap();
-        let inner = Select::from_path_and_query("C", &query_params, &rltbl).await;
-        let select = joined_query(&rltbl, "combined", &inner).await;
-        assert_eq!(select.is_err(), true);
-
-        rltbl.drop_test().await
+        Ok(())
     }
 }

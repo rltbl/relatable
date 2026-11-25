@@ -454,6 +454,7 @@ impl Relatable {
 
     // Load existing TSVs.
     async fn load_all(&self, table_table_path: &str) -> Result<()> {
+        tracing::debug!("Trying to load all tables using {table_table_path}");
         let path = FilePath::new(&table_table_path);
         if path.is_file() {
             self.table_table()
@@ -512,20 +513,20 @@ impl Relatable {
                 continue;
             }
             if !table.path.is_empty() {
+                tracing::debug!("Trying to load {}", table.path);
                 let path = dir.join(&table.path);
                 if path.is_file() {
                     // Load rows
                     self.reload_table(&table.name, path.to_str().expect("valid str"))
                         .await?;
+                    continue;
                 } else {
-                    tracing::error!("Specified \"{}\" table not found at {path:?}", table.name);
+                    tracing::warn!("Specified \"{}\" table not found at {path:?}", table.name);
                 }
-            } else {
-                // Just create
-                let t = self.get_table(&table.name).await?;
-                t.drop().await?;
-                t.create().await?;
             }
+            let t = self.get_table(&table.name).await?;
+            t.drop().await?;
+            t.create().await?;
         }
 
         Ok(())
@@ -612,7 +613,10 @@ impl Relatable {
             let table_names: Vec<&str> = tables.keys().map(|k| k.as_str()).collect();
             match column_table.get_configured(&table_names).await {
                 Ok(columns) => columns,
-                Err(_) => return Ok(Schema::default()),
+                Err(err) => {
+                    tracing::info!("Problem getting configured columns: {err}");
+                    return Ok(Schema::default());
+                }
             }
         } else {
             return Ok(Schema::default());
@@ -693,6 +697,7 @@ impl Relatable {
         let templates = IndexMap::from([
             ("page.html", include_str!("templates/page.html")),
             ("table.html", include_str!("templates/table.html")),
+            ("tree.html", include_str!("templates/tree.html")),
             ("row_menu.html", include_str!("templates/row_menu.html")),
             (
                 "column_menu.html",
@@ -1877,15 +1882,16 @@ impl Relatable {
         level: &str,
         rule: &str,
         message: &str,
+        suggestion: &str,
     ) -> Result<(RowID, CellMessage)> {
         let sql = format!(
             r#"INSERT INTO "message"
                ("added_by", "table", "row", "column", "value",
-                "level", "rule", "message")
+                "level", "rule", "message", "suggestion")
                VALUES
                ({sql_params})
                RETURNING "message_id""#,
-            sql_params = SqlParam::new(&self.pool.syntax().name()).get_as_list(8)
+            sql_params = SqlParam::new(&self.pool.syntax().name()).get_as_list(9)
         );
         let params = values![
             user,
@@ -1895,7 +1901,12 @@ impl Relatable {
             value.clone(),
             level,
             rule,
-            message
+            message,
+            if suggestion.is_empty() {
+                DbValue::Null
+            } else {
+                DbValue::Text(suggestion.to_string())
+            },
         ];
         let message_id: RowID = self.pool.query(&sql, params).await?.try_into_value()?;
 
@@ -1906,6 +1917,11 @@ impl Relatable {
                 level: level.to_string(),
                 rule: rule.to_string(),
                 message: message.to_string(),
+                suggestion: if suggestion.is_empty() {
+                    None
+                } else {
+                    Some(suggestion.to_string())
+                },
             },
         ))
     }
@@ -2350,6 +2366,17 @@ impl Relatable {
         column: &Column,
         rows: &[&RowID],
     ) -> Result<()> {
+        // Delete pre-existing datatype validation messages for this column and then
+        // validate the datatype conditions for each datatype in the column's datatype hierarchy.
+        self.delete_message(
+            &column.table,
+            rows,
+            Some(&column.column),
+            Some("column:required"),
+            Some("rltbl"),
+        )
+        .await?;
+        column.validate_nulltype(self, rows).await?;
         self._validate_datatype_for_column_and_optionally_for_row(&schema.datatypes, column, rows)
             .await?;
         self._validate_structure_for_column_and_optionally_for_row(column, rows)
@@ -2396,7 +2423,7 @@ mod tests {
 
     use indexmap::indexmap;
     use pretty_assertions::assert_eq;
-    use rand::{rngs::ThreadRng, seq::SliceRandom, Rng};
+    use rand::{rngs::ThreadRng, seq::SliceRandom, RngExt};
     use serde_json::json;
 
     impl Relatable {
@@ -2532,7 +2559,7 @@ mod tests {
         // assert_eq!(schema.tables.len(), 5);
         assert_eq!(schema.columns.len(), 25, "count all columns");
         assert_eq!(schema.columns("penguin").len(), 8, "count penguin columns");
-        assert_eq!(schema.datatypes.len(), 9, "count all datatypes");
+        assert_eq!(schema.datatypes.len(), 15, "count all datatypes");
 
         rltbl.drop_test().await
     }

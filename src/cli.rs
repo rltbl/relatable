@@ -2,22 +2,32 @@
 //!
 //! This is [relatable](crate) (rltbl::[cli](crate::cli))
 
-use crate::{self as rltbl, tsv_table::TsvTable};
+use crate::{
+    self as rltbl,
+    simple_table::SimpleTable,
+    tsv_table::{TsvTable, UserRow, UserRows},
+};
+use indexmap::IndexMap;
 use rltbl::{
     core::{Relatable, RelatableBuilder, RowID, ValidationLevel},
     select::{Format, Select},
     web::{serve, serve_cgi},
 };
-use rltbl_db::{CachingStrategy, JsonRow};
+use rltbl_db::{CachingStrategy, JsonRow, Value as DbValue};
 
 use ansi_term::Style;
 use anyhow::Result;
+use calamine::{open_workbook, Data as XlsxData, Reader, Xlsx};
 use clap::{ArgAction, Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
 use colored::Colorize;
 use promptly::prompt_opt;
 use serde_json::{json, to_string_pretty, Value as JsonValue};
-use std::{io, io::Write};
+use std::{
+    io::{self, Write},
+    iter::zip,
+    path::Path,
+};
 use tabwriter::TabWriter;
 
 static COLUMN_HELP: &str = "A column name or label";
@@ -145,6 +155,12 @@ pub enum Command {
         subcommand: LoadSubcommand,
     },
 
+    /// Reload data into the datanase
+    Reload {
+        #[command(subcommand)]
+        subcommand: ReloadSubcommand,
+    },
+
     /// Save the data
     Save {
         /// The directory to which to save the table .TSVs (defaults to the value of "path" from
@@ -164,6 +180,10 @@ pub enum Command {
 
     /// Generate a demonstration database
     Demo {
+        /// Name of the demo to construct
+        #[arg(long, value_name = "NAME", action = ArgAction::Set, default_value="penguin")]
+        name: String,
+
         /// Overwrite an existing database
         #[arg(long, action = ArgAction::SetTrue)]
         force: bool,
@@ -172,6 +192,10 @@ pub enum Command {
               help = "Number of rows of demo data to generate",
               default_value_t = 1000)]
         size: usize,
+
+        /// Output LinkML schema for demo (do not initialize).
+        #[arg(long, value_name = "PATH", action = ArgAction::Set)]
+        linkml: Option<String>,
     },
 }
 
@@ -377,6 +401,24 @@ pub enum LoadSubcommand {
         #[arg(long, action = ArgAction::SetTrue)]
         force: bool,
 
+        #[arg(long,
+              default_value = "full",
+              action = ArgAction::Set,
+              help = VALIDATION_LEVEL_HELP)
+        ]
+        validation_level: ValidationLevel,
+
+        #[arg(value_name = "PATH", num_args=1..,
+              action = ArgAction::Set,
+              help = "The path(s) to load from")]
+        paths: Vec<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ReloadSubcommand {
+    /// Reload one or more tables
+    Tables {
         #[arg(long,
               default_value = "full",
               action = ArgAction::Set,
@@ -635,30 +677,32 @@ pub async fn prompt_for_json_message(
     row: RowID,
     column: &str,
 ) -> Result<JsonRow> {
-    let columns: Vec<_> = rltbl.column_table().await?.get(&["message"]).await?.into();
-    let columns = columns
+    let columns: Vec<String> = rltbl
+        .message_table()
+        .columns()
         .iter()
-        .filter(|c| !["message_id", "added_by"].contains(&c.column.as_str()))
-        .map(|c| c.column.to_string())
-        .collect::<Vec<_>>();
-    let columns = columns.iter().map(|c| c.as_str()).collect::<Vec<&str>>();
-    let mut json_row = JsonRow::new();
-    for column in &columns {
-        json_row.insert(column.to_string(), json!(r#""""#));
-    }
+        .map(|c| c.column.clone())
+        .skip(6)
+        .collect();
 
+    let mut json_row = JsonRow::new();
     json_row.insert("table".to_string(), json!(table));
     json_row.insert("row".to_string(), json!(row));
     json_row.insert("column".to_string(), json!(column));
-    tracing::debug!("Received json row from user input: {json_row:?}");
+
+    let statement = format!(r#"SELECT "{column}" FROM "{table}" WHERE _id = $1"#,);
+    let value = rltbl
+        .pool
+        .query(&statement, [row])
+        .await
+        .expect("Error querying value")
+        .value()
+        .expect("Error querying value")
+        .to_string();
+    json_row.insert("value".to_string(), json!(value));
 
     for column in columns {
-        match json_row.get(column).unwrap() {
-            JsonValue::Null => {
-                json_row.insert(column.to_string(), prompt_for_column_value(&column));
-            }
-            _ => (),
-        }
+        json_row.insert(column.to_string(), prompt_for_column_value(&column));
     }
 
     Ok(json_row)
@@ -666,14 +710,8 @@ pub async fn prompt_for_json_message(
 
 pub async fn prompt_for_json_row(rltbl: &Relatable, table_name: &str) -> Result<JsonRow> {
     tracing::trace!("prompt_for_json_row({rltbl:?}, {table_name})");
-    let columns: Vec<String> = rltbl
-        .column_table()
-        .await?
-        .get(&[table_name])
-        .await?
-        .iter()
-        .map(|col| col.column.to_string())
-        .collect();
+    let schema = rltbl.schema().await?;
+    let columns: Vec<String> = schema.columns(table_name).into_keys().cloned().collect();
     let mut json_row = JsonRow::new();
     for column in &columns {
         json_row.insert(column.to_string(), json!(r#""""#));
@@ -710,7 +748,7 @@ pub async fn add_message(cli: &Cli, table: &str, row: RowID, column: &str) {
     let value = json!(json_message
         .get("value")
         .and_then(|m| m.as_str())
-        .expect("The field 'value' (type: string) is required."));
+        .unwrap_or_default());
     let level = json_message
         .get("level")
         .and_then(|l| l.as_str())
@@ -723,10 +761,24 @@ pub async fn add_message(cli: &Cli, table: &str, row: RowID, column: &str) {
         .get("message")
         .and_then(|m| m.as_str())
         .expect("The field 'message' (type: string) is required.");
+    let suggestion = json_message
+        .get("suggestion")
+        .and_then(|m| m.as_str())
+        .unwrap_or_default();
 
     let user = get_username(&cli);
     let (mid, message) = rltbl
-        .add_message(&user, table, row, column, &value, &level, &rule, &message)
+        .add_message(
+            &user,
+            table,
+            row,
+            column,
+            &value,
+            &level,
+            &rule,
+            &message,
+            &suggestion,
+        )
         .await
         .expect("Error adding row");
     tracing::info!("Added message (ID: {mid}) {message:?}");
@@ -944,6 +996,113 @@ pub async fn load_table(cli: &Cli, path: &str, force: bool, rltbl: &Relatable) {
     tracing::info!("Loaded table '{}'", table.name());
 }
 
+/// Load the tables at the given paths. Use validation_level to determine how to validate rows
+/// as they are being loaded.
+pub async fn reload_tables(cli: &Cli, paths: &Vec<String>, validation_level: &ValidationLevel) {
+    tracing::trace!("reload_tables({cli:?}, {paths:?}, {validation_level:?})");
+
+    let mut rltbl = RelatableBuilder::from_cli(cli)
+        .build()
+        .await
+        .expect("Connect error");
+    rltbl.validation_level = *validation_level;
+
+    for path in paths {
+        reload_table(cli, &path, &rltbl)
+            .await
+            .expect("reload table");
+    }
+}
+
+/// Load the table at the given path
+pub async fn reload_table(cli: &Cli, path: &str, rltbl: &Relatable) -> Result<()> {
+    tracing::trace!("reload_table({cli:?}, {path}, {rltbl:?})");
+    let table_name = Path::new(path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .trim_end_matches(".tsv")
+        .trim_end_matches(".xlsx")
+        .to_string();
+    if path.ends_with(".xlsx") {
+        println!("Excel file! {path}");
+        let mut workbook: Xlsx<_> = open_workbook(path)?;
+        for sheet in workbook.sheet_names() {
+            println!("Sheet {sheet}");
+            if let Ok(range) = workbook.worksheet_range(&sheet) {
+                let mut rows = range.rows();
+                let header_row = rows.next().expect("a header row");
+                let mut headers = Vec::new();
+                for data in header_row {
+                    match data {
+                        XlsxData::String(string) => headers.push(string.clone()),
+                        _ => panic!("Header must contain only strings"),
+                    };
+                }
+                // println!("header {headers:?}");
+
+                let mut user_rows = Vec::new();
+                for row in rows {
+                    // println!("Row {row:?}");
+                    let mut values = Vec::new();
+                    for data in row {
+                        let value = match data {
+                            XlsxData::Int(i64) => DbValue::BigInteger(*i64),
+                            // WARN: This is a hack!
+                            XlsxData::Float(f64) => DbValue::BigInteger(*f64 as i64),
+                            // XlsxData::Float(f64) => DbValue::BigReal(*f64),
+                            XlsxData::String(string) => DbValue::Text(string.clone()),
+                            XlsxData::Bool(bool) => DbValue::Boolean(*bool),
+                            XlsxData::DateTime(_) => todo!(),
+                            XlsxData::DateTimeIso(string) => DbValue::Text(string.clone()),
+                            XlsxData::DurationIso(string) => DbValue::Text(string.clone()),
+                            XlsxData::Error(_) => todo!(),
+                            XlsxData::Empty => DbValue::Null,
+                        };
+                        values.push(value);
+                    }
+                    let user_row = UserRow {
+                        map: IndexMap::from_iter(zip(headers.clone(), values)),
+                    };
+                    // println!("UserRow {user_row:?}");
+                    user_rows.push(user_row);
+                }
+
+                let table = rltbl.get_table(&sheet).await?;
+                table.drop().await?;
+                table.create().await?;
+
+                let user_rows = UserRows { rows: user_rows };
+                table.append(user_rows).await?;
+
+                if rltbl.validation_level == ValidationLevel::Full {
+                    let schema = rltbl.schema().await?;
+                    rltbl
+                        .validate_table(&sheet)
+                        .await
+                        .expect("Error validating table");
+                    let dependent_tables = schema.dependent_tables(&sheet);
+                    for table in &dependent_tables {
+                        tracing::debug!("Validating dependent table '{}'", table.name);
+                        rltbl
+                            .validate_structure_for_table(&schema, &sheet)
+                            .await
+                            .expect("Error validating table");
+                    }
+                }
+            }
+        }
+    } else {
+        let table = rltbl
+            .reload_table(&table_name, path)
+            .await
+            .expect("reload table");
+        tracing::info!("Reloaded table '{}'", table.name());
+    }
+
+    Ok(())
+}
+
 /// Save all of the tables to their configured locations, or to save_dir if it is given.
 pub async fn save_all(cli: &Cli, save_dir: Option<&str>) {
     tracing::trace!("save_all({cli:?})");
@@ -1079,6 +1238,12 @@ pub async fn process_command() {
                 validation_level,
             } => load_tables(&cli, paths, *force, validation_level).await,
         },
+        Command::Reload { subcommand } => match subcommand {
+            ReloadSubcommand::Tables {
+                paths,
+                validation_level,
+            } => reload_tables(&cli, paths, validation_level).await,
+        },
         Command::Save { save_dir } => save_all(&cli, save_dir.as_deref()).await,
         Command::Drop { subcommand } => match subcommand {
             DropSubcommand::Tables {} => drop_tables(&cli).await,
@@ -1091,6 +1256,32 @@ pub async fn process_command() {
             .await
             .expect("Operation: 'serve' failed"),
         Command::Cgi {} => serve_cgi().await,
-        Command::Demo { force, size } => build_demo(&cli, force, *size).await,
+        Command::Demo {
+            name,
+            force,
+            size,
+            linkml,
+        } => match name.as_str() {
+            "vaccine" => {
+                let dataset = crate::demo::vaccine::Dataset::generate(1, *size as u32);
+                match linkml {
+                    Some(path) => {
+                        let linkml = dataset.linkml();
+                        // println!("Output LinkML to {path}: {linkml}");
+                        let mut file = std::fs::File::create(path).expect("create file");
+                        file.write(linkml.as_bytes()).expect("write to file");
+                    }
+                    None => {
+                        let rltbl = RelatableBuilder::new()
+                            .env()
+                            .init(*force)
+                            .await
+                            .expect("init Relatable");
+                        dataset.build(&rltbl).await.expect("init vaccine demo");
+                    }
+                }
+            }
+            _ => build_demo(&cli, force, *size).await,
+        },
     }
 }

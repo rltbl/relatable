@@ -83,6 +83,7 @@ impl Default for Schema {
                     .description("the table for this column")
                     .datatype("word")
                     .sql_type("TEXT")
+                    .structure("from(table.table)")
                     .build()
                     .unwrap(),
                 ColumnBuilder::new("column", "column")
@@ -95,7 +96,7 @@ impl Default for Schema {
                 ColumnBuilder::new("column", "label")
                     .id(5)
                     .description("the label of this column")
-                    .datatype("trimmed_line")
+                    .datatype("phrase")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
@@ -111,19 +112,20 @@ impl Default for Schema {
                     .description("the datatype of this column")
                     .datatype("word")
                     .sql_type("TEXT")
+                    .structure("from(datatype.datatype)")
                     .build()
                     .unwrap(),
                 ColumnBuilder::new("column", "structure")
                     .id(8)
                     .description("the structure of this column")
-                    .datatype("trimmed_line")
+                    .datatype("phrase")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
                 ColumnBuilder::new("column", "description")
                     .id(9)
                     .description("the description of this column")
-                    .datatype("trimmed_line")
+                    .datatype("paragraph")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
@@ -145,14 +147,14 @@ impl Default for Schema {
                 ColumnBuilder::new("datatype", "condition")
                     .id(12)
                     .description("the validation condition")
-                    .datatype("trimmed_line")
+                    .datatype("phrase")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
                 ColumnBuilder::new("datatype", "sql_type")
                     .id(13)
                     .description("the validation condition")
-                    .datatype("trimmed_line")
+                    .datatype("phrase")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
@@ -166,7 +168,7 @@ impl Default for Schema {
                 ColumnBuilder::new("datatype", "description")
                     .id(15)
                     .description("the description of this datatype")
-                    .datatype("trimmed_line")
+                    .datatype("paragraph")
                     .sql_type("TEXT")
                     .build()
                     .unwrap(),
