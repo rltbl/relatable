@@ -169,6 +169,27 @@
       });
   };
 
+  document.addEventListener('keydown', (event) => {
+    const isMod = event.ctrlKey || event.metaKey; // Handles Windows (Ctrl) & Mac (Cmd)
+    if (!isMod) return;
+
+    // Undo: Ctrl+Z or Cmd+Z
+    if (event.code === 'KeyZ' && !event.shiftKey) {
+      if (window.rltbl.site.undoable) {
+        event.preventDefault();
+        window.location = '{{site.root}}/undo';
+      }
+    }
+
+    // Redo: Ctrl+Y, Cmd+Y, Ctrl+Shift+Z, or Cmd+Shift+Z
+    if (event.code === 'KeyY' || (event.code === 'KeyZ' && event.shiftKey)) {
+      if (window.rltbl.site.redoable) {
+        event.preventDefault();
+        window.location = '{{site.root}}/redo';
+      }
+    }
+  });
+
   document.body.addEventListener("click", function (e) {
     if (e.target.id === "row-insert-above") {
       console.log("ROW INSERT ABOVE");

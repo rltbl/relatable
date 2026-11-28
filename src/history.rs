@@ -9,13 +9,13 @@ use rltbl::{
     simple_table::SimpleTable,
     table::Table,
 };
-use rltbl_db::{to_row, AnyPool, Row as DbRow, Value as DbValue};
+use rltbl_db::{row, to_row, AnyPool, Row as DbRow, Value as DbValue};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 // Store either the changes or the undo/redo target.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
     pub history_id: RowID,
     pub user: String,
@@ -23,6 +23,7 @@ pub struct History {
     pub action: ChangeAction,
     pub target: Option<RowID>,
     pub changes: Vec<Change>,
+    pub referer: String,
 }
 
 impl History {
@@ -74,6 +75,10 @@ impl<'a> SimpleTable for HistoryTable<'a> {
                 .sql_type("JSON")
                 .build()
                 .unwrap(),
+            ColumnBuilder::new(self.table_name(), "referer")
+                .sql_type("TEXT")
+                .build()
+                .unwrap(),
         ]
         .into()
     }
@@ -98,6 +103,14 @@ impl<'a> HistoryTable<'a> {
             .await?
             .try_into_vec()?;
         Ok(rows.first().unwrap().clone())
+    }
+
+    pub async fn referer(&self, history_id: RowID, referer: &str) -> Result<()> {
+        let row = row! { "history_id" => history_id, "referer" => referer };
+        self.pool()
+            .update(&self.table_name, &["history_id", "referer"], [&row])
+            .await?;
+        Ok(())
     }
 }
 

@@ -9,6 +9,8 @@ pub struct Site {
     pub title: String,
     pub root: String,
     pub editable: bool,
+    pub undoable: bool,
+    pub redoable: bool,
     pub user: Account,
     pub users: IndexMap<String, UserCursor>,
     pub tables: Vec<String>,

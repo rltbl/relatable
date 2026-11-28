@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 // Changes and History
 
 /// The kind of action that is performed by a change
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChangeAction {
+    #[default]
     Do,
     Undo,
     Redo,

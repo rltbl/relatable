@@ -1251,11 +1251,14 @@ impl Relatable {
             })
             .collect();
         let user = users.shift_remove(username).unwrap_or_default().into();
+        let (undoable, redoable) = self.get_user_history(username).await.unwrap_or_default();
 
         Site {
             title: "RLTBL".to_string(),
             root: self.root.clone(),
             editable: !self.readonly,
+            undoable: !undoable.is_empty(),
+            redoable: !redoable.is_empty(),
             user,
             users,
             tables: self.list_tables().await.unwrap_or_default(),
@@ -1329,7 +1332,7 @@ impl Relatable {
     }
 
     /// Find the original change (Do) for a Do, Undo, or Redo.
-    async fn original_history(&self, history: &History) -> Result<History> {
+    pub async fn original_history(&self, history: &History) -> Result<History> {
         if history.target.is_none() {
             return Ok(history.clone());
         }
@@ -1406,11 +1409,10 @@ impl Relatable {
         let original = self.original_history(undoable).await?;
 
         let history = History {
-            history_id: 0,
             user: user.to_string(),
             action: ChangeAction::Undo,
             target: Some(undoable.history_id),
-            changes: Vec::new(),
+            ..Default::default()
         };
         let history = self.record(history).await?;
 
@@ -1496,11 +1498,10 @@ impl Relatable {
         let original = self.original_history(redoable).await?;
 
         let history = History {
-            history_id: 0,
             user: user.to_string(),
             action: ChangeAction::Redo,
             target: Some(redoable.history_id),
-            changes: Vec::new(),
+            ..Default::default()
         };
         let history = self.record(history).await?;
 
@@ -1648,12 +1649,10 @@ impl Relatable {
             rows: inner_rows,
         };
         let history = History {
-            history_id: 0,
             user: user.to_string(),
-            // date,
             action: ChangeAction::Do,
-            target: None,
             changes: vec![change],
+            ..Default::default()
         };
         let history = self.record(history).await?;
         self.previous_value_table()
@@ -1784,12 +1783,10 @@ impl Relatable {
         let user_rows = UserRows { rows: user_rows };
         let change = self.inner_insert_rows(&table, after_id, user_rows).await?;
         let history = History {
-            history_id: 0,
             user: user.to_string(),
-            // date,
             action: ChangeAction::Do,
-            target: None,
             changes: vec![change.clone()],
+            ..Default::default()
         };
         let history = self.record(history).await?;
 
@@ -1938,12 +1935,10 @@ impl Relatable {
             }
         };
         let history = History {
-            history_id: 0,
             user: user.to_string(),
-            // date,
             action: ChangeAction::Do,
-            target: None,
             changes: vec![change],
+            ..Default::default()
         };
         self.record(history).await
     }
@@ -2029,12 +2024,10 @@ impl Relatable {
             after_id,
         };
         let history = History {
-            history_id: 0,
             user: user.to_string(),
-            // date,
             action: ChangeAction::Do,
-            target: None,
             changes: vec![change],
+            ..Default::default()
         };
         let history = self.record(history).await?;
         self.previous_order_table()

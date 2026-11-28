@@ -14,7 +14,15 @@
 
   <nav class="navbar navbar-expand-md bg-body-tertiary">
     <div class="container-fluid">
-      <a class="navbar-brand" href="#">{{ site.title }}</a>
+      <a class="navbar-brand" href="{{site.root}}">{{ site.title }}</a>
+      <a class="nav-item btn btn-secondary {{ 'disabled' if not site.undoable }}"
+        href="{% if site.undoable %}{{site.root}}/undo{% else %}#{% endif %}" role="button">
+        <i class="bi bi-arrow-clockwise"></i>
+      </a>
+      <a class="ms-1 nav-item btn btn-secondary {{ 'disabled' if not site.redoable }}"
+        href="{% if site.redoable %}{{site.root}}/redo{% else %}#{% endif %}" role="button">
+        <i class="bi bi-arrow-clockwise"></i>
+      </a>
       <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent"
         aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">
         <span class="navbar-toggler-icon"></span>

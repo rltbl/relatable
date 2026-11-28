@@ -255,7 +255,17 @@ async fn post_table(
         )
         .await
     {
-        Ok(_) => "POST successful".into_response(),
+        Ok(history) => {
+            let referer = referer(&rltbl, &header_map);
+            match rltbl
+                .history_table()
+                .referer(history.history_id, &referer)
+                .await
+            {
+                Ok(_) => return Redirect::temporary(&referer).into_response(),
+                Err(error) => return get_500(&error),
+            };
+        }
         Err(error) => get_500(&error),
     }
 }
@@ -667,6 +677,15 @@ async fn previous_row_id(rltbl: &Relatable, table: &str, row_id: &RowID) -> RowI
         .unwrap_or_default()
 }
 
+/// Get the HTTP referer header, or the site root.
+fn referer(rltbl: &Relatable, header_map: &HeaderMap) -> String {
+    header_map
+        .get("referer")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(&rltbl.root)
+        .to_string()
+}
+
 async fn add_row_before(
     State(rltbl): State<Arc<Relatable>>,
     Path((table, row_id)): Path<(String, RowID)>,
@@ -681,7 +700,8 @@ async fn add_row_before(
     };
 
     let after_id = previous_row_id(&rltbl, &table, &row_id).await;
-    return add_row(&rltbl, &username, &table, Some(after_id)).await;
+    let referer = referer(&rltbl, &header_map);
+    return add_row(&rltbl, &username, &table, Some(after_id), &referer).await;
 }
 
 async fn add_row_after(
@@ -697,7 +717,8 @@ async fn add_row_after(
         Err(error) => return get_401(&error),
     };
 
-    return add_row(&rltbl, &username, &table, Some(row_id)).await;
+    let referer = referer(&rltbl, &header_map);
+    return add_row(&rltbl, &username, &table, Some(row_id), &referer).await;
 }
 
 async fn add_row_end(
@@ -713,7 +734,8 @@ async fn add_row_end(
         Err(error) => return get_401(&error),
     };
 
-    return add_row(&rltbl, &username, &table, None).await;
+    let referer = referer(&rltbl, &header_map);
+    return add_row(&rltbl, &username, &table, None, &referer).await;
 }
 
 async fn add_row(
@@ -721,6 +743,7 @@ async fn add_row(
     username: &str,
     table: &str,
     after_id: Option<RowID>,
+    referer: &str,
 ) -> Response<Body> {
     tracing::debug!("add_row({username}, {table}, {after_id:?})");
     if rltbl.readonly {
@@ -729,29 +752,14 @@ async fn add_row(
     let json_row = JsonRow::new();
     match rltbl.add_row(&username, &table, after_id, &json_row).await {
         Ok(history) => {
-            // tracing::info!("Added row {row:?}");
-            let order = match history.changes.first().expect("changes to exist") {
-                crate::change::Change::InsertRows { rows, .. } => rows
-                    .first()
-                    .expect("one row")
-                    .get("_order")
-                    .expect("a row order")
-                    .as_i64()
-                    .expect("row order as i64"),
-                _ => unreachable!(),
-            };
-            let offset: u64 = rltbl
-                .pool
-                .query(
-                    &format!(r#"SELECT COUNT() FROM "{table}" WHERE _order <= $1"#,),
-                    [order],
-                )
+            match rltbl
+                .history_table()
+                .referer(history.history_id, &referer)
                 .await
-                .expect("Get count")
-                .try_into_value()
-                .unwrap_or_default();
-            let url = format!("{}/table/{table}?offset={offset}", rltbl.root);
-            return Redirect::temporary(url.as_str()).into_response();
+            {
+                Ok(_) => return Redirect::temporary(&referer).into_response(),
+                Err(error) => return get_500(&error),
+            }
         }
         Err(error) => return get_500(&error),
     }
@@ -763,33 +771,92 @@ async fn delete_row(
     session: Session<SessionNullPool>,
     header_map: HeaderMap,
 ) -> Response<Body> {
-    tracing::info!("add_row_after({table}, {row_id})");
+    tracing::info!("delete_row({table}, {row_id})");
 
     let username = match get_username(&rltbl, &header_map, &session) {
         Ok(username) => username,
         Err(error) => return get_401(&error),
     };
 
-    let prev = previous_row_id(&rltbl, &table, &row_id).await;
     match rltbl.delete_row(&username, &table, row_id).await {
-        Ok(_) => {
-            let offset: u64 = rltbl
-                .pool
-                .query(
-                    &format!(
-                        r#"SELECT COUNT() FROM "{table}"
-                           WHERE _order <= (SELECT _order FROM "{table}" WHERE _id = $1)"#,
-                    ),
-                    [prev],
-                )
+        Ok(history) => {
+            let referer = referer(&rltbl, &header_map);
+            match rltbl
+                .history_table()
+                .referer(history.history_id, &referer)
                 .await
-                .expect("Get count")
-                .try_into_value()
-                .unwrap_or_default();
-            let url = format!("{}/table/{table}?offset={offset}", rltbl.root);
-            Redirect::temporary(url.as_str()).into_response()
+            {
+                Ok(_) => return Redirect::temporary(&referer).into_response(),
+                Err(error) => return get_500(&error),
+            }
         }
         Err(error) => return get_500(&error),
+    }
+}
+
+async fn undo(
+    State(rltbl): State<Arc<Relatable>>,
+    session: Session<SessionNullPool>,
+    header_map: HeaderMap,
+) -> Response<Body> {
+    tracing::info!("undo(), {header_map:#?}");
+
+    let username = match get_username(&rltbl, &header_map, &session) {
+        Ok(username) => username,
+        Err(error) => return get_401(&error),
+    };
+
+    let referer = header_map
+        .get("referer")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(&rltbl.root);
+
+    match rltbl.undo(&username).await {
+        Ok(result) => match result {
+            Some(history) => {
+                let referer = rltbl
+                    .original_history(&history)
+                    .await
+                    .and_then(|original| Ok(original.referer))
+                    .unwrap_or(rltbl.root.clone());
+                Redirect::temporary(&referer).into_response()
+            }
+            None => Redirect::temporary(referer).into_response(),
+        },
+        Err(error) => get_500(&error),
+    }
+}
+
+async fn redo(
+    State(rltbl): State<Arc<Relatable>>,
+    session: Session<SessionNullPool>,
+    header_map: HeaderMap,
+) -> Response<Body> {
+    tracing::info!("redo(), {header_map:#?}");
+
+    let username = match get_username(&rltbl, &header_map, &session) {
+        Ok(username) => username,
+        Err(error) => return get_401(&error),
+    };
+
+    let referer = header_map
+        .get("referer")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(&rltbl.root);
+
+    match rltbl.redo(&username).await {
+        Ok(result) => match result {
+            Some(history) => {
+                let referer = rltbl
+                    .original_history(&history)
+                    .await
+                    .and_then(|original| Ok(original.referer))
+                    .unwrap_or(rltbl.root.clone());
+                Redirect::temporary(&referer).into_response()
+            }
+            None => Redirect::temporary(referer).into_response(),
+        },
+        Err(error) => get_500(&error),
     }
 }
 
@@ -821,6 +888,8 @@ pub async fn build_app(shared_state: Arc<Relatable>) -> Router {
         .route("/add-row-before/{table}/{row_id}", get(add_row_before))
         .route("/add-row-after/{table}/{row_id}", get(add_row_after))
         .route("/delete-row/{table}/{row_id}", get(delete_row))
+        .route("/undo", get(undo))
+        .route("/redo", get(redo))
         .layer(SessionLayer::new(session_store))
         .with_state(shared_state)
 }
