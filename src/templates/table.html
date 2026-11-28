@@ -159,12 +159,12 @@
 
   window.rltbl.loadOptions = (row, column, inputValue, callback) => {
     const url = `{{site.root}}/cell-options/${table}/${row}/${column}?input=${inputValue}`;
-    console.log("load options", url);
+    // console.log("load options", url);
     const response = fetch(url)
       .catch(e => console.log("loadOptions", e))
       .then(response => response.json())
       .then(data => {
-        console.log("loaded data", data);
+        // console.log("loaded data", data);
         callback(data);
       });
   };

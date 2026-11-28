@@ -257,6 +257,23 @@ impl<'a> RowChangeTable<'a> {
 
     pub async fn record(&self, history: &History) -> Result<()> {
         let history_id = history.history_id;
+
+        // Copy records from the target
+        if let Some(target) = history.target {
+            let sql = format!(
+                "INSERT INTO change SELECT
+                {history_id},
+                table_id,
+                row_id,
+                column_id
+              FROM change
+              WHERE history_id = {target}
+            "
+            );
+            self.pool.query(&sql, ()).await?;
+            return Ok(());
+        }
+
         let mut records: Vec<DbRow> = Vec::new();
         for change in &history.changes {
             match change {

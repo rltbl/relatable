@@ -326,14 +326,16 @@ pub trait TsvTable {
         columns.insert(0, r#""_id""#.to_string());
         columns.insert(1, r#""_order""#.to_string());
         let columns = columns.join(", ");
-        let table_id = self.id();
+        let table_id = self.id().replace("t", "");
         let id_col = "_id";
         let change_id = format!(
             r#"(
-      SELECT MAX("history_id")
+      SELECT "history_id"
       FROM "change"
-      WHERE "table_id" = '{table_id}'
+      WHERE "table_id" = {table_id}
       AND "row_id" = "{id_col}"
+      ORDER BY "history_id" DESC
+      LIMIT 1
     ) AS "_change_id""#
         );
         let message = match self.pool().syntax().name() {
@@ -1271,10 +1273,12 @@ mod tests {
         assert_eq!(
             r#"CREATE VIEW "island_text" AS
   SELECT "_id", "_order", COALESCE(CAST("island_id" AS TEXT), "island_id_text") AS "island_id", "island", (
-      SELECT MAX("history_id")
+      SELECT "history_id"
       FROM "change"
-      WHERE "table_id" = 't0'
+      WHERE "table_id" = 0
       AND "row_id" = "_id"
+      ORDER BY "history_id" DESC
+      LIMIT 1
     ) AS "_change_id", (
     SELECT
       NULLIF(

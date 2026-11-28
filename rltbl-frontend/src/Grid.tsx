@@ -239,8 +239,14 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   const change_id = React.useRef<number>(0);
 
   const [highlightRegions, setHighlightRegions] = React.useState<Highlight[]>([]);
+  const [activeCell, setActiveCell] = React.useState<boolean>(false);
 
   const updateCursors = React.useCallback((users: Map<string, UserCursor>) => {
+    // WARN: This is hack to work around a bug
+    // where the user's selection is reset while editing a cell.
+    if (activeCell) {
+      return;
+    }
     setHighlightRegions(
       Object.values(users)
         .filter((x: UserCursor) => x.cursor.table === table)
@@ -257,7 +263,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
         }
         )
     );
-  }, [table, columnIndex, idRowRef]);
+  }, [table, columnIndex, idRowRef, activeCell]);
 
   const getRowData = React.useCallback(async (r: Item) => {
     const first = r[0];
@@ -267,7 +273,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     params.set("limit", String(limit));
     params.set("offset", String(first));
     const url = `${site.root}/${rltbl.page.path}/${table}.json?${params.toString()}`;
-    console.log("getRowData: " + url);
+    // console.log("getRowData: " + url);
     try {
       const response = await fetch(url);
       if (!response.ok) {
@@ -299,7 +305,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     params.delete("limit");
     params.delete("offset");
     const url = `${site.root}/${rltbl.page.path}/${table}.json?${params.toString()}`;
-    console.log("pollData: " + url);
+    // console.log("pollData: " + url);
     var rows: Row[] = [];
     try {
       const response = await fetch(url);
@@ -335,12 +341,12 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   }, [site, rltbl.page.path, table, columns, numRows, updateCursors, dataRef, gridRef]);
 
   // Poll for new data.
-  // React.useEffect(() => {
-  //   if (site.editable === true) {
-  //     const interval = setInterval(pollData, 5000);
-  //     return () => clearInterval(interval);
-  //   }
-  // }, [site.editable, pollData, dataRef]);
+  React.useEffect(() => {
+    if (site.editable === true) {
+      const interval = setInterval(pollData, 1000);
+      return () => clearInterval(interval);
+    }
+  }, [site.editable, pollData, dataRef]);
 
   // Scroll to offset
   React.useEffect(() => {
@@ -359,6 +365,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     const column_name = columns[col].id;
     const kind = columns[col].kind;
     const value = rowData.cells[column_name].value;
+    const text = rowData.cells[column_name].text;
     if (kind === "dropdown") {
       return {
         kind: GridCellKind.Custom,
@@ -384,7 +391,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
       kind: GridCellKind.Text,
       data: String(value),
       allowOverlay: site.editable,
-      displayData: String(rowData.cells[column_name].text),
+      displayData: String(value),
     };
   }, [site, columns]);
 
@@ -457,6 +464,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   }, [postCursorRef]);
 
   const onGridSelectionChange = React.useCallback((newSelection: GridSelection) => {
+    setActiveCell(false);
     if (newSelection.current) {
       const [col, row] = newSelection.current.cell;
       const cursor: Cursor = {
@@ -470,7 +478,11 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     }
 
     setGridSelection(newSelection);
-  }, [table, columns, dataRef, debouncedPostCursor]);
+  }, [table, columns, dataRef, debouncedPostCursor, setActiveCell]);
+
+  const onCellActivated = React.useCallback((cell: Item) => {
+    setActiveCell(true);
+  }, [setActiveCell]);
 
   const onCellsEdited = React.useCallback((newValues: readonly { location: Item; value: EditableGridCell }[]) => {
     // console.log("EDITED CELLS BEFORE", newValues);
@@ -479,30 +491,19 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     } catch (e) { /* pass */ }
     // console.log("EDITED CELLS AFTER", newValues);
 
-    var changes: any[] = [];
-    for (const entry of newValues) {
-      var value = entry.value.data;
-      if (isObject(value)) {
-        value = value["value"];
-      }
-      var row = dataRef.current[entry.location[1]];
-      changes.push({
-        "type": "Update",
-        row: row.id,
-        column: columns[entry.location[0]].id,
-        before: "BEFORE",
-        after: value
-      })
-      onCellEdited(entry.location, entry.value, dataRef.current[entry.location[1]]);
+    const entry = newValues[0];
+    var value = entry.value.data;
+    if (isObject(value)) {
+      value = value["value"];
     }
+    var row = dataRef.current[entry.location[1]];
     const body = {
-      change_id: 0,
-      action: "Do",
-      table: table,
-      user: user,
-      description: "Set one value",
-      content: changes
+      row: row.id,
+      column: columns[entry.location[0]].id,
+      value: value
     };
+    onCellEdited(entry.location, entry.value, dataRef.current[entry.location[1]]);
+
     // console.log("onCellsEdited body", body);
     try {
       fetch(`${site.root}/table/${table}`, {
@@ -651,6 +652,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
       rowMarkers={"clickable-number"}
       gridSelection={gridSelection}
       onGridSelectionChange={onGridSelectionChange}
+      onCellActivated={onCellActivated}
       onCellsEdited={onCellsEdited}
       // onRowMoved={onRowMoved}
       //onCellClicked={onCellClicked}

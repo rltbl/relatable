@@ -821,19 +821,6 @@ impl Select {
             _ => &self.view_name,
         };
 
-        let get_change_sql = |sql_param_gen: &mut SqlParam| -> String {
-            format!(
-                r#"(SELECT MAX(history_id)
-                    FROM change
-                    JOIN "table" ON change.table_id = "table"._id
-                    WHERE "table"."table" = {}
-                      AND "row_id" = "{}"._id
-                   )"#,
-                sql_param_gen.next(),
-                target
-            )
-        };
-
         // The SELECT clause:
         if self.select.len() == 0 {
             if self.joins.len() > 0 {
@@ -841,28 +828,8 @@ impl Select {
             } else {
                 lines.push("SELECT *".to_string());
             }
-            for filter in &self.filters {
-                let c = filter.get_column();
-                if c == "_change_id" {
-                    lines.push(format!(
-                        ", {} AS _change_id",
-                        get_change_sql(&mut sql_param_gen)
-                    ));
-                    params.push(self.table_name.clone().into());
-                }
-            }
         } else {
             lines.push("SELECT".to_string());
-            for filter in &self.filters {
-                let c = filter.get_column();
-                if c == "_change_id" {
-                    lines.push(format!(
-                        "{} AS _change_id",
-                        get_change_sql(&mut sql_param_gen)
-                    ));
-                    params.push(self.table_name.clone().into());
-                }
-            }
             for field in &self.select {
                 if field.to_sql() == "" {
                     return Err(RelatableError::InputError("Empty field name".to_string()).into());
@@ -887,12 +854,12 @@ impl Select {
             let keyword = if i == 0 { "WHERE" } else { "  AND" };
             let mut filter = filter.clone();
             let t = filter.get_table();
-            let c = filter.get_column();
             if self.view_name != "" && t == self.table_name {
                 filter.set_table(&self.view_name);
             }
 
             let (filter_sql, mut filter_params) = filter.to_sql(&mut sql_param_gen)?;
+
             // If the select is using the text view, the query parameters must all be changed
             // to text:
             if self.view_name == format!("{}_text", self.table_name) {
@@ -904,18 +871,9 @@ impl Select {
                     })
                     .collect::<Vec<_>>();
             }
-            params.append(&mut filter_params);
 
-            if c == "_change_id" {
-                lines.push(format!(
-                    "{keyword} {} {}",
-                    get_change_sql(&mut sql_param_gen),
-                    filter_sql.replace(&format!(r#""{c}" "#), "")
-                ));
-                params.push(self.table_name.clone().into());
-            } else {
-                lines.push(format!("{keyword} {filter_sql}"));
-            }
+            lines.push(format!("{keyword} {filter_sql}"));
+            params.append(&mut filter_params);
         }
         if self.order_by.len() == 0 && self.joins.len() == 0 {
             lines.push(format!(r#"ORDER BY "{target}"._order ASC"#));
@@ -943,18 +901,6 @@ impl Select {
             "" => &self.table_name,
             _ => &self.view_name,
         };
-        let get_change_sql = |sql_param_gen: &mut SqlParam| -> String {
-            format!(
-                r#"(SELECT MAX(history_id)
-                    FROM change
-                    JOIN "table" ON change.table_id = "table"._id
-                    WHERE "table"."table" = {}
-                      AND "row_id" = "{}"._id
-                   )"#,
-                sql_param_gen.next(),
-                target
-            )
-        };
 
         let mut lines = Vec::new();
         let mut params = Vec::new();
@@ -967,23 +913,12 @@ impl Select {
             let keyword = if i == 0 { "WHERE" } else { "  AND" };
             let mut filter = filter.clone();
             let t = filter.get_table();
-            let c = filter.get_column();
             if self.view_name != "" && t == self.table_name {
                 filter.set_table(&self.view_name);
             }
             let (filter_sql, filter_params) = filter.to_sql_count(&mut sql_param_gen)?;
+            lines.push(format!("{keyword} {filter_sql}"));
             params.append(&mut filter_params.clone());
-
-            if c == "_change_id" {
-                lines.push(format!(
-                    "{keyword} {} {}",
-                    get_change_sql(&mut sql_param_gen),
-                    filter_sql.replace(&format!(r#""{c}" "#), "")
-                ));
-                params.push(self.table_name.clone().into());
-            } else {
-                lines.push(format!("{keyword} {filter_sql}"));
-            }
         }
 
         // If the select is using the text view, the query parameters must all be changed
@@ -2693,8 +2628,6 @@ WHERE "penguin"."study_name" NOT IN ({sql_param_1}, {sql_param_2})"#
         // A URL with a filter on the change ID
         let mut sql_param_gen = SqlParam::new(&rltbl.pool.syntax().name());
         let sql_param_1 = sql_param_gen.next();
-        let sql_param_2 = sql_param_gen.next();
-        let sql_param_3 = sql_param_gen.next();
         let url = "http://example.com/penguin?_change_id=gt.5";
         let query_params = from_value(json!({
            "_change_id": "gt.5",
@@ -2708,36 +2641,23 @@ WHERE "penguin"."study_name" NOT IN ({sql_param_1}, {sql_param_2})"#
             sql,
             format!(
                 r#"SELECT *
-, (SELECT MAX(change_id) FROM history
-                    WHERE "table" = {sql_param_1}
-                      AND "row" = "penguin"._id
-                   ) AS _change_id
 FROM "penguin"
-WHERE (SELECT MAX(change_id) FROM history
-                    WHERE "table" = {sql_param_3}
-                      AND "row" = "penguin"._id
-                   ) > {sql_param_2}
+WHERE "_change_id" > {sql_param_1}
 ORDER BY "penguin"._order ASC
 LIMIT 100"#
             ),
         );
-        assert_eq!(
-            params,
-            vec!["penguin".into(), 5i64.into(), "penguin".into()]
-        );
+        assert_eq!(params, vec![5i64.into()]);
         let (sql, params) = select.to_sql_count(&rltbl.pool.syntax().name()).unwrap();
         assert_eq!(
             sql,
             format!(
                 r#"SELECT COUNT(1) AS "count"
 FROM "penguin"
-WHERE (SELECT MAX(change_id) FROM history
-                    WHERE "table" = {sql_param_2}
-                      AND "row" = "penguin"._id
-                   ) > {sql_param_1}"#
+WHERE "_change_id" > {sql_param_1}"#
             ),
         );
-        assert_eq!(params, vec![5i64.into(), "penguin".into()]);
+        assert_eq!(params, vec![5i64.into()]);
 
         // A URL that includes an expression
         let url = "http://example.com/penguin?select=sample_number,count()";
