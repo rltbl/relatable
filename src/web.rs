@@ -11,6 +11,7 @@ use rltbl::{
     select::{joined_query, Format, QueryParams, Select},
     user::Cursor,
 };
+use rltbl_db::JsonRow;
 use serde::{Deserialize, Serialize};
 
 use std::io::Write;
@@ -725,36 +726,35 @@ async fn add_row(
     if rltbl.readonly {
         return forbid().into();
     }
-    get_500(&anyhow!("Unimplemented"))
-    // let json_row = JsonRow::new();
-    // match rltbl.add_row(&username, &table, after_id, &json_row).await {
-    //     Ok(history) => {
-    //         // tracing::info!("Added row {row:?}");
-    //         let order = match history.changes.first().expect("changes to exist") {
-    //             crate::change::Change::InsertRows { rows, .. } => rows
-    //                 .first()
-    //                 .expect("one row")
-    //                 .get("_order")
-    //                 .expect("a row order")
-    //                 .as_i64()
-    //                 .expect("row order as i64"),
-    //             _ => unreachable!(),
-    //         };
-    //         let offset: u64 = rltbl
-    //             .pool
-    //             .query(
-    //                 &format!(r#"SELECT COUNT() FROM "{table}" WHERE _order <= $1"#,),
-    //                 [order],
-    //             )
-    //             .await
-    //             .expect("Get count")
-    //             .try_into_value()
-    //             .unwrap_or_default();
-    //         let url = format!("{}/table/{table}?offset={offset}", rltbl.root);
-    //         return Redirect::temporary(url.as_str()).into_response();
-    //     }
-    //     Err(error) => return get_500(&error),
-    // }
+    let json_row = JsonRow::new();
+    match rltbl.add_row(&username, &table, after_id, &json_row).await {
+        Ok(history) => {
+            // tracing::info!("Added row {row:?}");
+            let order = match history.changes.first().expect("changes to exist") {
+                crate::change::Change::InsertRows { rows, .. } => rows
+                    .first()
+                    .expect("one row")
+                    .get("_order")
+                    .expect("a row order")
+                    .as_i64()
+                    .expect("row order as i64"),
+                _ => unreachable!(),
+            };
+            let offset: u64 = rltbl
+                .pool
+                .query(
+                    &format!(r#"SELECT COUNT() FROM "{table}" WHERE _order <= $1"#,),
+                    [order],
+                )
+                .await
+                .expect("Get count")
+                .try_into_value()
+                .unwrap_or_default();
+            let url = format!("{}/table/{table}?offset={offset}", rltbl.root);
+            return Redirect::temporary(url.as_str()).into_response();
+        }
+        Err(error) => return get_500(&error),
+    }
 }
 
 async fn delete_row(
