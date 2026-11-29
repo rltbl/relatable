@@ -2,7 +2,7 @@
 //!
 //! This is [relatable](crate) (rltbl::[select](crate::select)).
 
-use crate::{self as rltbl, structure::Structure};
+use crate::{self as rltbl, core::RowID, site::Selection, structure::Structure};
 use rltbl::{
     core::{Relatable, RelatableError, DEFAULT_LIMIT},
     site::{Page, Tab},
@@ -32,6 +32,7 @@ pub struct Select {
     pub offset: usize,
     pub filters: Vec<Filter>,
     pub order_by: Vec<(String, Order)>,
+    pub selection: Option<Selection>,
 }
 
 impl Select {
@@ -43,6 +44,17 @@ impl Select {
             limit: DEFAULT_LIMIT,
             ..Default::default()
         }
+    }
+
+    /// Construct a Select from a URL.
+    pub async fn from_url(rltbl: &Relatable, url: &str) -> Self {
+        let url = url::Url::parse(url).unwrap();
+        let path = url.path_segments().unwrap().last().unwrap();
+        let query_params = QueryParams::from_iter(
+            url.query_pairs()
+                .map(|(k, v)| (k.to_string(), v.to_string())),
+        );
+        Self::from_path_and_query(path, &query_params, rltbl).await
     }
 
     /// Construct a [Select] for the given [relatable](crate) instance from the given path and
@@ -301,10 +313,10 @@ impl Select {
             table_name: base_table_name.to_string(),
             view_name: base_view_name,
             select,
+            filters,
             limit,
             offset,
             order_by,
-            filters,
             ..Default::default()
         }
     }
@@ -335,7 +347,7 @@ impl Select {
         for filter in &self.filters {
             insert_when_non_empty(&mut tables, &filter.get_table());
             match filter {
-                Filter::InSubquery { subquery, .. } | Filter::NotInSubquery { subquery, .. } => {
+                Filter::Subquery { subquery, .. } => {
                     for table in subquery.get_tables() {
                         insert_when_non_empty(&mut tables, &table);
                     }
@@ -780,33 +792,48 @@ impl Select {
     }
 
     /// Add an in-subquery filter on the given column and value.
-    pub fn is_in_subquery(&mut self, column: &str, subquery: &Select) -> &Self {
-        tracing::trace!("Select::is_in_subquery({column:?}, {subquery:?})");
+    pub fn subquery(&mut self, column: &str, operator: &str, subquery: &Select) -> &Self {
+        tracing::trace!("Select::subquery({column}, {operator}, {subquery:?})");
         let target = match self.view_name.as_str() {
             "" => &self.table_name,
             _ => &self.view_name,
         };
-        self.filters.push(Filter::InSubquery {
+        self.filters.push(Filter::Subquery {
             table: target.to_string(),
             column: column.to_string(),
+            operator: operator.to_string(),
             subquery: subquery.clone(),
         });
         self
     }
 
-    /// Add an not-in-subquery filter on the given column and value.
-    pub fn is_not_in_subquery(&mut self, column: &str, subquery: &Select) -> &Self {
-        tracing::trace!("Select::is_not_in_subquery({column:?}, {subquery:?})");
-        let target = match self.view_name.as_str() {
-            "" => &self.table_name,
-            _ => &self.view_name,
+    /// Return a new Select that gets the offset of the given row in the result set.
+    pub fn as_offset(&self, row_id: RowID) -> Self {
+        let (column, order) = self
+            .order_by
+            .first()
+            .cloned()
+            .unwrap_or(("_order".to_string(), Order::ASC));
+        let operator = match order {
+            Order::ASC => "<",
+            Order::DESC => ">",
         };
-        self.filters.push(Filter::NotInSubquery {
-            table: target.to_string(),
-            column: column.to_string(),
-            subquery: subquery.clone(),
-        });
-        self
+
+        let mut sub = Select::from(&self.table_name);
+        sub.view_name = self.view_name.clone();
+        sub.select_column(&column);
+        sub.where_eq("_id", row_id).unwrap();
+        sub.limit = 1;
+
+        let mut select = Select::from(&self.table_name);
+        select.view_name = self.view_name.clone();
+        select.select_expression("COUNT(1)", "count");
+        select.joins = self.joins.clone();
+        select.filters = self.filters.clone();
+        select.subquery(&column, operator, &sub);
+        select.order_by("count");
+        select.limit = 0;
+        select
     }
 
     /// Convert the filter to a tuple consisting of an SQL string supported by the given database
@@ -1026,16 +1053,21 @@ impl Select {
             .into());
         }
 
+        let mut parts = vec![];
         let params = &self.to_params()?.clone();
         if params.len() > 0 {
-            let mut parts = vec![];
             for (column, value) in params.iter() {
                 let string: String = value.into();
                 parts.push(format!("{column}={string}"));
             }
-            Ok(format!("{}?{}", path, parts.join("&")))
-        } else {
+        }
+        if let Some(selection) = &self.selection {
+            parts.push(format!("selection={selection}"));
+        }
+        if parts.is_empty() {
             Ok(path.to_string())
+        } else {
+            Ok(format!("{}?{}", path, parts.join("&")))
         }
     }
 
@@ -1098,6 +1130,7 @@ impl Select {
             tableset: tableset.to_string(),
             tab_groups,
             tabs,
+            ..Default::default()
         })
     }
 }
@@ -1270,14 +1303,10 @@ pub enum Filter {
         column: String,
         values: Vec<DbValue>,
     },
-    InSubquery {
+    Subquery {
         table: String,
         column: String,
-        subquery: Select,
-    },
-    NotInSubquery {
-        table: String,
-        column: String,
+        operator: String,
         subquery: Select,
     },
 }
@@ -1295,8 +1324,7 @@ impl Filter {
             | Filter::IsNot { table, .. }
             | Filter::In { table, .. }
             | Filter::NotIn { table, .. }
-            | Filter::InSubquery { table, .. }
-            | Filter::NotInSubquery { table, .. } => *table = new_name.to_string(),
+            | Filter::Subquery { table, .. } => *table = new_name.to_string(),
         };
         self
     }
@@ -1314,8 +1342,7 @@ impl Filter {
             | Filter::IsNot { column, .. }
             | Filter::In { column, .. }
             | Filter::NotIn { column, .. }
-            | Filter::InSubquery { column, .. }
-            | Filter::NotInSubquery { column, .. } => *column = new_name.to_string(),
+            | Filter::Subquery { column, .. } => *column = new_name.to_string(),
         };
         self
     }
@@ -1333,8 +1360,7 @@ impl Filter {
             Filter::IsNot { table, .. } => table,
             Filter::In { table, .. } => table,
             Filter::NotIn { table, .. } => table,
-            Filter::InSubquery { table, .. } => table,
-            Filter::NotInSubquery { table, .. } => table,
+            Filter::Subquery { table, .. } => table,
         };
         table.to_string()
     }
@@ -1352,8 +1378,7 @@ impl Filter {
             Filter::IsNot { column, .. } => column,
             Filter::In { column, .. } => column,
             Filter::NotIn { column, .. } => column,
-            Filter::InSubquery { column, .. } => column,
-            Filter::NotInSubquery { column, .. } => column,
+            Filter::Subquery { column, .. } => column,
         };
         column.to_string()
     }
@@ -1371,8 +1396,7 @@ impl Filter {
             Filter::IsNot { .. } => "is_not",
             Filter::In { .. } => "in",
             Filter::NotIn { .. } => "not_in",
-            Filter::InSubquery { .. } => "in",
-            Filter::NotInSubquery { .. } => "not_in",
+            Filter::Subquery { operator, .. } => operator,
         };
         operator.to_string()
     }
@@ -1390,8 +1414,7 @@ impl Filter {
             Filter::IsNot { value, .. } => vec![value.clone()],
             Filter::In { values, .. } => values.clone(),
             Filter::NotIn { values, .. } => values.clone(),
-            Filter::InSubquery { .. } => vec![],
-            Filter::NotInSubquery { .. } => vec![],
+            Filter::Subquery { .. } => vec![],
         }
     }
 
@@ -1418,10 +1441,10 @@ impl Filter {
         }
 
         match self {
-            Filter::InSubquery { .. } | Filter::NotInSubquery { .. } => Err(
-                RelatableError::DataError(format!("Subquery filters are unsupported: {self:?}"))
-                    .into(),
-            ),
+            Filter::Subquery { .. } => Err(RelatableError::DataError(format!(
+                "Subquery filters are unsupported: {self:?}"
+            ))
+            .into()),
             Filter::In { .. } | Filter::NotIn { .. } => Ok(self
                 .get_values()
                 .iter()
@@ -1606,25 +1629,16 @@ impl Filter {
                     values.clone(),
                 ))
             }
-            Filter::InSubquery {
+            Filter::Subquery {
                 table,
                 column,
+                operator,
                 subquery,
             } => {
                 let (sql, params) = subquery.to_sql(&sql_param.kind)?;
                 let sql = sql.replace("\n", "\n  ");
                 let lhs = generate_lhs(table, column);
-                Ok((format!("{lhs} IN (\n  {sql}\n)"), params))
-            }
-            Filter::NotInSubquery {
-                table,
-                column,
-                subquery,
-            } => {
-                let (sql, params) = subquery.to_sql(&sql_param.kind)?;
-                let sql = sql.replace("\n", "\n  ");
-                let lhs = generate_lhs(table, column);
-                Ok((format!("{lhs} NOT IN (\n  {sql}\n)"), params))
+                Ok((format!("{lhs} {operator} (\n  {sql}\n)"), params))
             }
         }
     }
@@ -1634,9 +1648,10 @@ impl Filter {
     pub fn to_sql_count(&self, sql_param: &mut SqlParam) -> Result<(String, Vec<DbValue>)> {
         tracing::trace!("Filter::to_sql_count({self:?}, {sql_param:?})");
         match self {
-            Filter::InSubquery {
+            Filter::Subquery {
                 table,
                 column,
+                operator,
                 subquery,
             } => {
                 if column == "" {
@@ -1654,7 +1669,7 @@ impl Filter {
                     .filter(|x| !x.starts_with("OFFSET"))
                     .collect();
                 let sql = lines.join("\n  ");
-                Ok((format!("{lhs} IN (\n  {sql}\n)"), params))
+                Ok((format!("{lhs} {operator} (\n  {sql}\n)"), params))
             }
             _ => self.to_sql(sql_param),
         }
@@ -1952,9 +1967,10 @@ pub async fn joined_query(
         table_name: select.table_name.clone(),
         view_name: select.view_name.clone(),
         select: select.select.clone(),
-        filters: vec![Filter::InSubquery {
+        filters: vec![Filter::Subquery {
             table: select.table_name.clone(),
             column: pkey.clone(),
+            operator: "IN".to_string(),
             subquery: inner,
         }],
         order_by: select.order_by.clone(),
@@ -1969,7 +1985,8 @@ pub async fn joined_query(
 #[cfg(test)]
 mod tests {
     use crate::{
-        core::RelatableBuilder,
+        core::{RelatableBuilder, RowID},
+        site::Selection,
         sql::{is_clause, is_not_clause},
     };
 
@@ -1977,6 +1994,35 @@ mod tests {
     use serde_json::{from_value, json};
 
     use super::*;
+
+    #[tokio::test]
+    async fn test_select_from_url() -> Result<()> {
+        let rltbl = RelatableBuilder::test("test_select_from_url")
+            .init(true)
+            .await?;
+        crate::demo::build_demo(&rltbl, &true, 0).await.unwrap();
+
+        let base = "http://example.com/table";
+        let format = Format::Default;
+        let url = "http://example.com/table/penguin";
+        let select = Select::from_url(&rltbl, url).await;
+        assert_eq!(url, select.to_url(base, &format)?);
+
+        let base = "http://example.com/tableset/foo";
+        let format = Format::Default;
+        let url = "http://example.com/tableset/foo/penguin";
+        let select = Select::from_url(&rltbl, url).await;
+        assert_eq!(url, select.to_url(base, &format)?);
+
+        let base = "http://example.com/table";
+        let format = Format::Default;
+        let url = "http://example.com/table/penguin?island=eq.Biscoe";
+        let mut select = Select::from_url(&rltbl, url).await;
+        select.where_eq("island", "Biscoe")?;
+        assert_eq!(url, select.to_url(base, &format)?);
+
+        rltbl.drop_test().await
+    }
 
     #[tokio::test]
     async fn test_select_from_path_and_query() -> Result<()> {
@@ -2833,7 +2879,7 @@ FROM "penguin_test""#
             .table_eq("penguin", "individual_id", "N1")
             .unwrap();
         let mut outer_select = Select::from("penguin").limit(&0);
-        outer_select.is_in_subquery("individual_id", &inner_select);
+        outer_select.subquery("individual_id", "IN", &inner_select);
 
         let tables = outer_select.get_tables().into_iter().collect::<Vec<_>>();
         assert_eq!(tables, vec!["egg", "penguin"]);
@@ -2883,7 +2929,7 @@ WHERE "penguin"."individual_id" IN (
             .table_eq("penguin", "sample_number", 27)
             .unwrap();
         let mut outer_select = Select::from("penguin").limit(&0);
-        outer_select.is_in_subquery("sample_number", &inner_select);
+        outer_select.subquery("sample_number", "IN", &inner_select);
 
         let tables = outer_select.get_tables().into_iter().collect::<Vec<_>>();
         assert_eq!(tables, vec!["egg", "penguin"]);
@@ -3082,6 +3128,37 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
     }
 
     #[tokio::test]
+    async fn test_select_as_offset() -> Result<()> {
+        let rltbl = RelatableBuilder::test("test_select_as_offset")
+            .init(true)
+            .await?;
+        let dataset = crate::demo::vaccine::Dataset::generate(1, 1);
+        dataset.build(&rltbl).await?;
+
+        let sql = "SELECT COUNT(1) FROM \"data\"";
+        let rows = rltbl.pool.query(sql, ()).await?;
+        println!("ROWS {rows:?}");
+
+        let select = Select::from("data");
+        let selection = Selection::try_from("100").unwrap_or_default();
+        let offset_select = select.as_offset(selection.row_id());
+        let (sql, params) = offset_select
+            .to_sql_count(&rltbl.pool.syntax().name())
+            .unwrap_or_default();
+        println!("offset SQL {sql} {params:?}");
+        let y: RowID = rltbl
+            .pool
+            .query(&sql, params)
+            .await
+            .and_then(|rs| rs.try_into_value())
+            .unwrap_or_default();
+
+        assert_eq!(99, y);
+
+        rltbl.drop_test().await
+    }
+
+    #[tokio::test]
     async fn test_tablesets() -> Result<()> {
         let rltbl = RelatableBuilder::test("test_tablesets").init(true).await?;
         let dataset = crate::demo::vaccine::Dataset::generate(1, 1);
@@ -3124,7 +3201,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
             right_column: "participant_id".to_string(),
         }];
         let mut expected = Select::from("participant");
-        expected.is_in_subquery("_id", &inner);
+        expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
         let actual = joined_query(&rltbl, "vaccine", &select).await?;
         assert_eq!(expected, actual, "join participant to specimen");
@@ -3141,7 +3218,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
             right_column: "participant_id".to_string(),
         }];
         let mut expected = Select::from("participant");
-        expected.is_in_subquery("_id", &inner);
+        expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
         let actual = joined_query(&rltbl, "vaccine", &select).await?;
         assert_eq!(expected, actual, "join participant to data");
@@ -3167,7 +3244,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
             },
         ];
         let mut expected = Select::from("participant");
-        expected.is_in_subquery("_id", &inner);
+        expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
         let actual = joined_query(&rltbl, "vaccine", &select).await?;
         assert_eq!(expected, actual, "join participant to investigation");
@@ -3194,7 +3271,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
             },
         ];
         let mut expected = Select::from("participant");
-        expected.is_in_subquery("_id", &inner);
+        expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
         let actual = joined_query(&rltbl, "vaccine", &select).await?;
         assert_eq!(expected, actual, "join participant to arm and specimen");
@@ -3229,7 +3306,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
             },
         ];
         let mut expected = Select::from("participant");
-        expected.is_in_subquery("_id", &inner);
+        expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
         let actual = joined_query(&rltbl, "vaccine", &select).await?;
         assert_eq!(

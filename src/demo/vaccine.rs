@@ -413,7 +413,7 @@ impl Into<DataTableBuilder> for Vec<Investigation> {
         let mut builder = DataTableBuilder::from_path("investigation.tsv");
         builder
             .column("investigation_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("primary")
             .description("the ID for this investigation");
@@ -484,13 +484,13 @@ impl Into<DataTableBuilder> for Vec<Arm> {
         let mut builder = DataTableBuilder::from_path("arm.tsv");
         builder
             .column("arm_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("primary")
             .description("the ID for this arm");
         builder
             .column("investigation_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("from(investigation.investigation_id)")
             .description("the investigation for this arm");
@@ -547,19 +547,19 @@ impl Into<DataTableBuilder> for Vec<Participant> {
         let mut builder = DataTableBuilder::from_path("participant.tsv");
         builder
             .column("participant_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("primary")
             .description("the investigation for this participant");
         builder
             .column("arm_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("from(arm.arm_id)")
             .description("the arm for this participant");
         builder
             .column("age_at_enrollment")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .description("the age of this participant at study enrollment");
         for item in &self {
@@ -603,13 +603,13 @@ impl Into<DataTableBuilder> for Vec<Specimen> {
         let mut builder = DataTableBuilder::from_path("specimen.tsv");
         builder
             .column("specimen_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("primary")
             .description("the ID for this specimen");
         builder
             .column("participant_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("from(participant.participant_id)")
             .description("the participant for this specimen");
@@ -621,7 +621,7 @@ impl Into<DataTableBuilder> for Vec<Specimen> {
             .description("the type of this specimen");
         builder
             .column("study_day")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .description("the study day when this specimen was collected");
         for item in &self {
@@ -659,19 +659,19 @@ impl Into<DataTableBuilder> for Vec<Data> {
         let mut builder = DataTableBuilder::from_path("data.tsv");
         builder
             .column("data_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("primary")
             .description("the ID for this data");
         builder
             .column("participant_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("from(participant.participant_id)")
             .description("the participant for this data");
         builder
             .column("specimen_id")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .structure("from(specimen.specimen_id)")
             .description("the specimen for this data");
@@ -689,7 +689,7 @@ impl Into<DataTableBuilder> for Vec<Data> {
             .description("the target type for this data");
         builder
             .column("value")
-            .sql_type("INT")
+            .sql_type("INTEGER")
             .datatype("integer")
             .description("the measured value for this data");
         builder
@@ -1021,7 +1021,7 @@ emit_prefixes:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::RelatableBuilder;
+    use crate::{core::RelatableBuilder, select::Select};
     use anyhow::Result;
 
     #[test]
@@ -1043,6 +1043,16 @@ mod tests {
 
         let dataset = Dataset::generate(1, 1);
         dataset.build(&rltbl).await?;
+
+        let table = "investigation";
+        let select = Select::from(table);
+        let count = rltbl.count(&select).await?;
+        assert_eq!(1, count, "count {table} rows");
+
+        let table = "data";
+        let select = Select::from(table);
+        let count = rltbl.count(&select).await?;
+        assert_eq!(240, count, "count {table} rows");
 
         // assert!(false, "SUCCESS!");
         Ok(())

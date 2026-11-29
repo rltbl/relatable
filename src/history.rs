@@ -1,6 +1,11 @@
 use std::collections::HashMap;
 
-use crate::{self as rltbl};
+use crate::{
+    self as rltbl,
+    core::Relatable,
+    select::{Format, Select},
+    user::Cursor,
+};
 use rltbl::{
     change::{Change, ChangeAction},
     column::{ColumnBuilder, Columns},
@@ -13,6 +18,7 @@ use rltbl_db::{row, to_row, AnyPool, Row as DbRow, Value as DbValue};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 // Store either the changes or the undo/redo target.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -32,6 +38,28 @@ impl History {
             Some(change) => change.render(tables),
             None => "No change".to_string(),
         }
+    }
+
+    /// Get the URL for this history.
+    /// Relies on a Referer URL.
+    pub async fn to_url(&self, rltbl: &Relatable) -> Result<String> {
+        let cursor: Cursor = self.clone().into();
+        let schema = rltbl.schema().await.unwrap_or_default();
+        let cursor = schema.resolve_cursor(&cursor);
+        let mut select = Select::from_url(rltbl, &self.referer).await;
+        select.selection = Some(cursor.into());
+
+        // WARN: This is kind of a hack.
+        let url = Url::parse(&self.referer)?;
+        let mut parts: Vec<&str> = match url.path_segments() {
+            Some(segments) => segments.collect(),
+            None => Vec::new(),
+        };
+        parts.pop();
+        let base = format!("{}/{}", rltbl.root, parts.join("/"));
+
+        let url = select.to_url(&base, &Format::Default)?;
+        Ok(url)
     }
 }
 
@@ -298,7 +326,10 @@ impl<'a> PreviousOrderTable<'a> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::RelatableBuilder;
+
     use super::*;
+    use indexmap::indexmap;
     use pretty_assertions::assert_eq;
     use rltbl_db::AnyPool;
 
@@ -312,7 +343,8 @@ mod tests {
   "user" TEXT NOT NULL,
   "action" TEXT NOT NULL,
   "target" INTEGER,
-  "changes" JSON
+  "changes" JSON,
+  "referer" TEXT
 );"#,
             table.ddl()
         )
@@ -347,5 +379,38 @@ mod tests {
 );"#,
             table.ddl()
         )
+    }
+
+    #[tokio::test]
+    async fn test_history_to_url() -> Result<()> {
+        let rltbl = RelatableBuilder::test("test_history_to_url")
+            .init(true)
+            .await?;
+        let dataset = crate::demo::vaccine::Dataset::generate(1, 1);
+        dataset.build(&rltbl).await?;
+
+        let schema = rltbl.schema().await?;
+        let column_id = schema.column("data", "value").unwrap().id;
+
+        let history = History {
+            history_id: 0,
+            user: "test".to_string(),
+            action: ChangeAction::Do,
+            target: None,
+            changes: vec![Change::UpdateRows {
+                table_id: 1,
+                rows: vec![
+                    indexmap! {"_id".to_string() => 100.into(),format!("c{column_id}") => "foo".into() },
+                ],
+            }],
+            referer: "http://example.com/tableset/investigation/data".to_string(),
+        };
+
+        let actual = history.to_url(&rltbl).await?;
+        let expected = "/tableset/investigation/data?selection=100:value";
+
+        assert_eq!(expected, actual);
+
+        rltbl.drop_test().await
     }
 }

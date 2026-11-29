@@ -26,7 +26,7 @@ target/debug/rltbl: src/resources/main.js src/resources/main.css FORCE
 ### Rusqlite release binary
 .PHONY: release
 
-release:
+release: src/resources/main.js src/resources/main.css
 	cargo build --release
 
 ### To start the server

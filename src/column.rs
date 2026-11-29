@@ -116,7 +116,7 @@ impl Default for Column {
             sql_type: Default::default(),
             sql_default: Default::default(),
             nulltype: Default::default(),
-            datatype: "text".to_string(),
+            datatype: "any".to_string(),
             structure: Default::default(),
             primary_key: Default::default(),
             unique: Default::default(),
@@ -164,18 +164,16 @@ impl Column {
 
     /// Get the SQL type for this column according to its datatype,
     /// or the first column ancestor with a sql_type,
-    /// or just "text".
+    /// or just "any".
     pub fn sql_type(&self, datatypes: &Datatypes) -> String {
         if self.sql_type != "" {
             return self.sql_type.clone();
         }
-        let datatype = datatypes
-            .get(&self.datatype)
-            .unwrap_or(datatypes.get("text").unwrap());
-        let ancestors = datatypes.ancestors(datatype);
+        let datatype = datatypes.get(&self.datatype).cloned().unwrap_or_default();
+        let ancestors = datatypes.ancestors(&datatype);
         match ancestors.iter().filter(|dt| dt.sql_type != "").nth(0) {
             Some(dt) => dt.sql_type.to_owned(),
-            None => "text".to_owned(),
+            None => "any".to_owned(),
         }
     }
 

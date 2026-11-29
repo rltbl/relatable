@@ -2,7 +2,11 @@
 //!
 //! This is [relatable](crate) (rltbl::[web](crate::web)).
 
-use crate::{self as rltbl, core::ServerAuth};
+use crate::{
+    self as rltbl,
+    core::ServerAuth,
+    site::{Page, Selection},
+};
 use rltbl::{
     cli::Cli,
     core::{Relatable, RelatableBuilder, RelatableError, RowID},
@@ -198,6 +202,10 @@ async fn get_table(
         rltbl.user_table().get_or_insert(&username).await;
     }
 
+    let selection: Option<Selection> = query_params
+        .get("selection")
+        .and_then(|v| v.clone().try_into().ok());
+
     let select = Select::from_path_and_query(&path, &query_params, &rltbl).await;
     let format = match Format::try_from(&path) {
         Ok(format) => format,
@@ -213,9 +221,22 @@ async fn get_table(
         _ => (),
     }
     let site = rltbl.get_site(&username).await;
+
+    let mut page = select
+        .to_page(&rltbl.root, "table", "", "", &[], &[])
+        .unwrap_or_default();
+    // Find the selection
+    if matches!(format, Format::Html | Format::Default) {
+        if let Some(selection) = selection {
+            page.selection = Page::find_selection(&rltbl, &result, &selection)
+                .await
+                .unwrap_or((-1, -1));
+        }
+    }
+
     let content = json!({
         "site": site,
-        "page": select.to_page(&rltbl.root, "table", "", "", &[], &[]).unwrap_or_default(),
+        "page": page,
         "result": result
     });
     respond(&rltbl, &format, "table", &content).await
@@ -283,6 +304,10 @@ async fn get_tableset(
         Ok(format) => format,
         Err(error) => return get_404(&error),
     };
+
+    let selection: Option<Selection> = query_params
+        .get("selection")
+        .and_then(|v| v.clone().try_into().ok());
 
     let original_select = Select::from_path_and_query(&path, &query_params, &rltbl).await;
     let mut select = original_select.clone();
@@ -410,7 +435,7 @@ async fn get_tableset(
     } else {
         tab_groups.into_keys().collect()
     };
-    let page = original_select
+    let mut page = original_select
         .to_page(
             &rltbl.root,
             &format!("tableset/{tableset_name}"),
@@ -420,6 +445,15 @@ async fn get_tableset(
             &tabs,
         )
         .unwrap_or_default();
+
+    // Find the selection
+    if matches!(format, Format::Html | Format::Default) {
+        if let Some(selection) = selection {
+            page.selection = Page::find_selection(&rltbl, &result, &selection)
+                .await
+                .unwrap_or((-1, -1));
+        }
+    }
 
     if mode == "tree" {
         // If there are no filters, display the owl:Ontology.
@@ -751,13 +785,17 @@ async fn add_row(
     }
     let json_row = JsonRow::new();
     match rltbl.add_row(&username, &table, after_id, &json_row).await {
-        Ok(history) => {
+        Ok(mut history) => {
+            history.referer = referer.to_string();
             match rltbl
                 .history_table()
                 .referer(history.history_id, &referer)
                 .await
             {
-                Ok(_) => return Redirect::temporary(&referer).into_response(),
+                Ok(_) => {
+                    let url = history.to_url(&rltbl).await.unwrap_or(rltbl.root.clone());
+                    Redirect::temporary(&url).into_response()
+                }
                 Err(error) => return get_500(&error),
             }
         }
@@ -779,14 +817,18 @@ async fn delete_row(
     };
 
     match rltbl.delete_row(&username, &table, row_id).await {
-        Ok(history) => {
+        Ok(mut history) => {
             let referer = referer(&rltbl, &header_map);
+            history.referer = referer.clone();
             match rltbl
                 .history_table()
                 .referer(history.history_id, &referer)
                 .await
             {
-                Ok(_) => return Redirect::temporary(&referer).into_response(),
+                Ok(_) => {
+                    let url = history.to_url(&rltbl).await.unwrap_or(rltbl.root.clone());
+                    Redirect::temporary(&url).into_response()
+                }
                 Err(error) => return get_500(&error),
             }
         }
@@ -814,12 +856,9 @@ async fn undo(
     match rltbl.undo(&username).await {
         Ok(result) => match result {
             Some(history) => {
-                let referer = rltbl
-                    .original_history(&history)
-                    .await
-                    .and_then(|original| Ok(original.referer))
-                    .unwrap_or(rltbl.root.clone());
-                Redirect::temporary(&referer).into_response()
+                let original = rltbl.original_history(&history).await.unwrap_or_default();
+                let url = original.to_url(&rltbl).await.unwrap_or(rltbl.root.clone());
+                Redirect::temporary(&url).into_response()
             }
             None => Redirect::temporary(referer).into_response(),
         },
@@ -847,12 +886,9 @@ async fn redo(
     match rltbl.redo(&username).await {
         Ok(result) => match result {
             Some(history) => {
-                let referer = rltbl
-                    .original_history(&history)
-                    .await
-                    .and_then(|original| Ok(original.referer))
-                    .unwrap_or(rltbl.root.clone());
-                Redirect::temporary(&referer).into_response()
+                let original = rltbl.original_history(&history).await.unwrap_or_default();
+                let url = original.to_url(&rltbl).await.unwrap_or(rltbl.root.clone());
+                Redirect::temporary(&url).into_response()
             }
             None => Redirect::temporary(referer).into_response(),
         },

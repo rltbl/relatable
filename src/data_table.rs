@@ -152,9 +152,6 @@ impl DataTableBuilder {
             };
             columns.push(column);
         }
-        for row in self.rows {
-            println!("ROW {row:?}");
-        }
         Ok(DataTable {
             name: self.table.name.clone(),
             id: self.table.id.clone(),

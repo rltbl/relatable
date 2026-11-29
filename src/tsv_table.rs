@@ -746,17 +746,12 @@ pub trait TsvTable {
     }
 
     async fn insert(&self, after_id: RowID, rows: UserRows) -> Result<TsvRows> {
-        println!("UserRows {rows:?}");
         let rows = self.sanitize_rows(rows);
-        println!("sanitized {rows:?}");
         let mut rows = self.rows(rows).await?;
-        println!("tsv rows {rows:?}");
         let new_orders = self.new_orders_after(rows.rows.len(), after_id).await?;
-        println!("new orders {new_orders:?}");
         for (order, row) in zip(new_orders, rows.rows.iter_mut()) {
             row.order = order;
         }
-        println!("updated rows {rows:?}");
         self.insert_ordered(&mut rows).await?;
         Ok(rows)
     }

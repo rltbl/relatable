@@ -670,9 +670,10 @@ impl Relatable {
         };
         let table_table = table_table.connect(&self.pool);
         let table_table = TableTable::from(table_table);
-        let tables = match table_table.list().await {
-            Ok(tables) => tables,
-            Err(_) => return Ok(Schema::default()),
+        let tables = if self.pool.view_exists("table_union").await? {
+            table_table.list().await?
+        } else {
+            return Ok(Schema::default());
         };
 
         let mut tables: IndexMap<String, Table> = tables
@@ -684,12 +685,10 @@ impl Relatable {
             let column_table = column_table.connect(&self.pool);
             let column_table = ColumnTable::from(column_table);
             let table_names: Vec<&str> = tables.keys().map(|k| k.as_str()).collect();
-            match column_table.get_configured(&table_names).await {
-                Ok(columns) => columns,
-                Err(err) => {
-                    tracing::info!("Problem getting configured columns: {err}");
-                    return Ok(Schema::default());
-                }
+            if self.pool.view_exists("column").await? {
+                column_table.get_configured(&table_names).await?
+            } else {
+                return Ok(Schema::default());
             }
         } else {
             return Ok(Schema::default());
@@ -703,10 +702,14 @@ impl Relatable {
             }
         }
 
-        let datatypes = if let Some(datatype_table) = tables.get("datatype") {
-            let datatype_table = datatype_table.connect(&self.pool);
-            let datatype_table = DatatypeTable::from(datatype_table);
-            datatype_table.get().await
+        let datatypes = if self.pool.view_exists("datatype").await? {
+            if let Some(datatype_table) = tables.get("datatype") {
+                let datatype_table = datatype_table.connect(&self.pool);
+                let datatype_table = DatatypeTable::from(datatype_table);
+                datatype_table.get().await
+            } else {
+                Datatypes::default()
+            }
         } else {
             Datatypes::default()
         };
@@ -2253,16 +2256,6 @@ mod tests {
                 Some(Ok(url)) if !url.is_empty() => Ok(url),
                 _ => Ok(format!("build/{name}.db")),
             }
-        }
-
-        /// Create a test database using the RLTBL_TEST_CONNECTION environment variable.
-        /// Run `drop_test()` when finished.
-        /// Use a distinct `name` to keep this database separate from all others.
-        /// If RLTBL_TEST_CONNECTION is not set, use a SQLite database in `build/`.
-        /// If RLTBL_TEST_CONNECTION is a PostgreSQL database,
-        /// use that connection to create a new database with `name`.
-        pub async fn test(_name: &str, _create_dir: bool) -> Result<Relatable> {
-            todo!("Use RelatableBuilder::test(foo).init().await?");
         }
 
         pub async fn drop_test_db(&self) -> Result<()> {

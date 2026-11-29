@@ -183,7 +183,6 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   const site = rltbl.site;
   const grid = rltbl.grid || { freezeColumns: 0 };
   const result = rltbl.result;
-  const user = site.user.name;
   const table = result.table.table;
   const height = grid_args.height;
 
@@ -208,7 +207,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
           }
         }
         for (i = 0; i < result.select.order_by.length; i++) {
-          const [column, ] = result.select.order_by[i];
+          const column = result.select.order_by[i][0];
           if (column === x.column) {
             selected = true;
             break;
@@ -220,6 +219,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
         return c;
       })
   }, [result]);
+
   const columnIndex: Map<string, number> = React.useMemo(() => {
     return new Map(
       columns.map((c, i) => [c.id, i])
@@ -254,8 +254,8 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
           return {
             color: x.color + '33',
             range: {
-              x: columnIndex.get(x.cursor.column) || 0,
-              y: idRowRef.current[x.cursor.row] || -1,
+              x: columnIndex.get(x.cursor.column) ?? 0,
+              y: idRowRef.current.get(x.cursor.row) ?? -1,
               width: 1,
               height: 1,
             },
@@ -287,7 +287,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
       }
       var i = first;
       for (const row of rows) {
-        idRowRef.current[row.id] = i;
+        idRowRef.current.set(row.id, i);
         i++;
       }
       updateCursors(data["site"]["users"]);
@@ -343,19 +343,20 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   // Poll for new data.
   React.useEffect(() => {
     if (site.editable === true) {
-      const interval = setInterval(pollData, 1000);
+      const interval = setInterval(pollData, 5000);
       return () => clearInterval(interval);
     }
   }, [site.editable, pollData, dataRef]);
 
-  // Scroll to offset
+  // Scroll to selection
   React.useEffect(() => {
     setTimeout(() => {
-      if (result.select.offset > 0) {
-        gridRef.current?.scrollTo(0, result.select.offset - 1, "vertical", 0, Math.max(0, height - 200));
+      const y = rltbl.page.selection?.[1];
+      if (y > 0) {
+        gridRef.current?.scrollTo(0, y, "vertical", 0, Math.max(0, height - 200));
       }
     }, 100);
-  }, [result, height, gridRef]);
+  }, [rltbl, height, gridRef]);
 
   const cols = React.useMemo<readonly GridColumn[]>(() => {
     return columns;
@@ -365,7 +366,6 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     const column_name = columns[col].id;
     const kind = columns[col].kind;
     const value = rowData.cells[column_name].value;
-    const text = rowData.cells[column_name].text;
     if (kind === "dropdown") {
       return {
         kind: GridCellKind.Custom,
@@ -422,33 +422,47 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   );
 
   const [gridSelection, setGridSelection] = React.useState<GridSelection>(() => {
-    if (result.select.offset > 0) {
-      return {
-        rows: CompactSelection.empty().add(result.select.offset - 1),
-        columns: CompactSelection.empty(),
+    console.log("init selection", rltbl.page.selection);
+    const selection = rltbl.page.selection;
+    if (selection) {
+      const x = selection[0];
+      const y = selection[1];
+      if (x >= 0 && y >= 0) {
+        return {
+          current: {
+            cell: [x, y],
+            range: {x: x, y: y, height: 1, width: 1},
+            rangeStack: [],
+          },
+          rows: CompactSelection.empty().add(y),
+          columns: CompactSelection.empty(),
+        };
+      } else if (y >= 0) {
+        return {
+          rows: CompactSelection.empty().add(y),
+          columns: CompactSelection.empty(),
+        };
       }
     }
     return {
       rows: CompactSelection.empty(),
       columns: CompactSelection.empty(),
-    }
+    };
   });
 
   // Debounce postCursor to run after 1 second.
   // From https://www.developerway.com/posts/debouncing-in-react
   const postCursor = React.useCallback(() => {
     // console.log("POST CURSOR", cursor);
-    try {
-      fetch(`${site.root}/cursor`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(cursor)
-      });
-    } catch (error) {
+    fetch(`${site.root}/cursor`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(cursor)
+    }).catch((error) => {
       console.error(error.message);
-    }
+    });
   }, [site, cursor]);
 
   const postCursorRef = React.useRef<any>();
@@ -480,6 +494,67 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     setGridSelection(newSelection);
   }, [table, columns, dataRef, debouncedPostCursor, setActiveCell]);
 
+  // // The current displayed range
+  const [visibleRange, setVisibleRange] = React.useState<Rectangle>({ x: 0, y: 0, width: 0, height: 0 });
+
+  // Update the selection query parameter.
+  const setSelection = React.useCallback((row_id: Number, column_name: string) => {
+    var selection = String(row_id);
+    if (column_name) {
+      selection += ":" + column_name;
+    }
+    var params = new URLSearchParams(document.location.search);
+    params.set("selection", selection);
+    var url = `${site.root}/${rltbl.page.path}/${table}?${params.toString()}`;
+    window.history.replaceState({}, "", url);
+    
+  }, [gridSelection])
+
+  const setOffset = React.useCallback(() => {
+    if (!visibleRange) {
+      return;
+    }
+    const params = new URLSearchParams(document.location.search);
+    if (visibleRange.y === 0) {
+      params.delete("offset");
+    } else {
+      params.set("offset", String(visibleRange.y));
+    }
+    var url = `${site.root}/${rltbl.page.path}/${table}`;
+    if (params.size > 0) {
+      url += `?${params.toString()}`;
+    }
+    // if (window.location.hash) {
+    //   url += window.location.hash;
+    // }
+    // console.log('visible region', range, url);
+    window.history.replaceState({}, "", url);
+  }, [site, rltbl, table, visibleRange]);
+
+  const setOffsetRef = React.useRef<any>();
+  React.useEffect(() => {
+    setOffsetRef.current = setOffset;
+  }, [setOffset, setOffsetRef]);
+
+  const debouncedSetOffset = React.useMemo(() => {
+    const func = () => {
+      setOffsetRef.current?.();
+    }
+    return debounce(func, 1000);
+  }, [setOffsetRef]);
+
+  // // Update the offset as the user scrolls.
+  const onScroll = React.useCallback((
+    range: Rectangle,
+    tx: number,
+    ty: number,
+    extras: { selected?: Item; freezeRegion?: Rectangle }
+  ) => {
+    setVisibleRange(range);
+    async_args.onVisibleRegionChanged?.(range, tx, ty, extras);
+    debouncedSetOffset();
+  }, [async_args, setVisibleRange, debouncedSetOffset]);
+
   const onCellActivated = React.useCallback((cell: Item) => {
     setActiveCell(true);
   }, [setActiveCell]);
@@ -496,28 +571,42 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     if (isObject(value)) {
       value = value["value"];
     }
-    var row = dataRef.current[entry.location[1]];
+    const row = dataRef.current[entry.location[1]];
+    const column = columns[entry.location[0]].id;
+    // console.log(row, column, row.cells[column], value);
+    // If value has not changed, don't POST.
+    if (row.cells[column].value == value) {
+      return;
+    }
     const body = {
       row: row.id,
-      column: columns[entry.location[0]].id,
+      column: column,
       value: value
     };
+    console.log("POST", body);
     onCellEdited(entry.location, entry.value, dataRef.current[entry.location[1]]);
 
-    // console.log("onCellsEdited body", body);
-    try {
-      fetch(`${site.root}/table/${table}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (error) {
-      console.error(error.message);
-    }
+    site.undoable = true;
+    site.redoable = false;
+    window.rltbl.site.undoable = true;
+    window.rltbl.site.redoable = false;
+    document.getElementById("rltbl-undo")?.classList.remove("disabled");
+    document.getElementById("rltbl-redo")?.classList.add("disabled");
+    setOffset();
 
-  }, [rltbl, site, user, table, columns, dataRef, onCellEdited]);
+    // console.log("onCellsEdited body", body);
+    fetch(`${site.root}/table/${table}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }).then(() => {
+      pollData();
+    }).catch((error) => {
+      console.error(error.message);
+    });
+  }, [rltbl, site, table, columns, dataRef, setOffset, onCellEdited]);
 
   // const onRowMoved = React.useCallback((from: number, to: number) => {
   //   console.log("ROW MOVED", from, to);
@@ -554,6 +643,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     const [col, row_index] = cell;
     const row = dataRef.current[row_index];
     if (col === -1) {
+      setSelection(row.id, "");
       fetch(`${site.root}/row-menu/${table}/${row.id}`)
         .then((response) => { return response.text() })
         .then(text => {
@@ -562,6 +652,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
         });
     } else {
       const column = columns[col].id;
+      setSelection(row.id, column);
       fetch(`${site.root}/cell-menu/${table}/${row.id}/${column}`)
         .then((response) => { return response.text() })
         .then(text => {
@@ -651,6 +742,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
       customRenderers={[DropdownCell, drawCell]}
       rowMarkers={"clickable-number"}
       gridSelection={gridSelection}
+      // onVisibleRegionChanged={onScroll}
       onGridSelectionChange={onGridSelectionChange}
       onCellActivated={onCellActivated}
       onCellsEdited={onCellsEdited}
