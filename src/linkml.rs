@@ -115,7 +115,6 @@ pub struct Classes {
 }
 
 impl Classes {
-    //
     pub fn slots(&self) -> Slots {
         let slots: Vec<Slot> = self
             .classes

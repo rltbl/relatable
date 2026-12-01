@@ -220,13 +220,14 @@ impl DataTableBuilder {
                     .expect("valid column builder"),
             };
 
-            let identifier = match column.structure.first() {
-                Some(structure) => match structure {
-                    crate::structure::Structure::Primary => true,
-                    _ => false,
-                },
-                None => false,
-            };
+            // let identifier = match column.structure.first() {
+            //     Some(structure) => match structure {
+            //         crate::structure::Structure::Primary => true,
+            //         _ => false,
+            //     },
+            //     None => false,
+            // };
+            let identifier = false;
 
             let range = match column.datatype.as_str() {
                 "integer" => "integer",
@@ -235,7 +236,17 @@ impl DataTableBuilder {
             .to_string();
             let range = match column.structure.first() {
                 Some(structure) => match structure {
-                    crate::structure::Structure::From(table, _) => table.clone().unwrap_or(range),
+                    crate::structure::Structure::From(table, _) => {
+                        if let Some(table) = table {
+                            if table.ends_with("_type") {
+                                table.clone()
+                            } else {
+                                range
+                            }
+                        } else {
+                            range
+                        }
+                    }
                     _ => range,
                 },
                 None => range,

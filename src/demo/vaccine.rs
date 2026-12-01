@@ -1,23 +1,3 @@
-// # Model
-// VaccineType
-// SpecimenType
-// AssayType
-// TargetType
-// Investigation
-// Arm
-// Participant
-// Specimen
-// Data
-//
-// Dataset
-// - generate from seed, size
-// - load into datbase
-// - insert errors, generate messages
-//
-// Generators
-// LinkML
-// Relatable schema
-
 use std::{fmt::Display, sync::LazyLock};
 
 use anyhow::Result;
@@ -39,6 +19,8 @@ use crate::{
     core::Relatable,
     data_table::DataTableBuilder,
     linkml::{Class, Classes, Enum, Enums},
+    tsv_table::{TsvTable, UserRow},
+    user_row,
 };
 
 pub type Id = u32;
@@ -99,7 +81,7 @@ fn term_table_builder(
     name: &str,
     terms: impl Iterator<Item = impl Into<Term>>,
 ) -> DataTableBuilder {
-    let mut builder = DataTableBuilder::from_path(&format!("{name}.tsv"));
+    let mut builder = DataTableBuilder::from_path(&format!("terminology/{name}.tsv"));
     builder
         .column("label")
         .sql_type("TEXT")
@@ -410,7 +392,7 @@ impl Investigation {
 
 impl Into<DataTableBuilder> for Vec<Investigation> {
     fn into(self) -> DataTableBuilder {
-        let mut builder = DataTableBuilder::from_path("investigation.tsv");
+        let mut builder = DataTableBuilder::from_path("data/investigation.tsv");
         builder
             .column("investigation_id")
             .sql_type("INTEGER")
@@ -481,7 +463,7 @@ impl Arm {
 
 impl Into<DataTableBuilder> for Vec<Arm> {
     fn into(self) -> DataTableBuilder {
-        let mut builder = DataTableBuilder::from_path("arm.tsv");
+        let mut builder = DataTableBuilder::from_path("data/arm.tsv");
         builder
             .column("arm_id")
             .sql_type("INTEGER")
@@ -544,7 +526,7 @@ impl Participant {
 
 impl Into<DataTableBuilder> for Vec<Participant> {
     fn into(self) -> DataTableBuilder {
-        let mut builder = DataTableBuilder::from_path("participant.tsv");
+        let mut builder = DataTableBuilder::from_path("data/participant.tsv");
         builder
             .column("participant_id")
             .sql_type("INTEGER")
@@ -600,7 +582,7 @@ impl Specimen {
 
 impl Into<DataTableBuilder> for Vec<Specimen> {
     fn into(self) -> DataTableBuilder {
-        let mut builder = DataTableBuilder::from_path("specimen.tsv");
+        let mut builder = DataTableBuilder::from_path("data/specimen.tsv");
         builder
             .column("specimen_id")
             .sql_type("INTEGER")
@@ -656,7 +638,7 @@ pub struct Dataset {
 
 impl Into<DataTableBuilder> for Vec<Data> {
     fn into(self) -> DataTableBuilder {
-        let mut builder = DataTableBuilder::from_path("data.tsv");
+        let mut builder = DataTableBuilder::from_path("data/data.tsv");
         builder
             .column("data_id")
             .sql_type("INTEGER")
@@ -717,7 +699,7 @@ impl Dataset {
     }
 
     pub async fn build(self, rltbl: &Relatable) -> Result<()> {
-        let mut builder = DataTableBuilder::from_path("rule.tsv");
+        let mut builder = DataTableBuilder::from_path("schema/rule.tsv");
         builder
             .column("rule")
             .sql_type("TEXT")
@@ -767,7 +749,7 @@ impl Dataset {
         ])?;
         builder.create(rltbl).await?;
 
-        let mut builder = DataTableBuilder::from_path("tableset.tsv");
+        let mut builder = DataTableBuilder::from_path("schema/tableset.tsv");
         builder
             .column("tableset")
             .sql_type("TEXT")
@@ -798,16 +780,29 @@ impl Dataset {
         builder.row(["terminology", "", "target_type"])?;
         builder.row(["terminology", "", "statement"])?;
         builder.row(["terminology", "", "ontology"])?;
-        builder.row(["vaccine", "", "investigation"])?;
-        builder.row(["vaccine", "", "arm"])?;
-        builder.row(["vaccine", "", "participant"])?;
-        builder.row(["vaccine", "", "specimen"])?;
-        builder.row(["vaccine", "", "data"])?;
+        builder.row(["data", "", "investigation"])?;
+        builder.row(["data", "", "arm"])?;
+        builder.row(["data", "", "participant"])?;
+        builder.row(["data", "", "specimen"])?;
+        builder.row(["data", "", "data"])?;
         builder.create(rltbl).await?;
 
         for builder in self.builders().into_values() {
             builder.create(rltbl).await?;
         }
+
+        // WARN: This is a hack
+        rltbl
+            .table_table()
+            .await
+            .expect("table table")
+            .update(&[
+                (1, user_row! { "path" => "schema/table.tsv"}),
+                (2, user_row! { "path" => "schema/column.tsv"}),
+                (3, user_row! { "path" => "schema/datatype.tsv"}),
+            ])
+            .await
+            .expect("update paths");
 
         Ok(())
     }
@@ -830,8 +825,7 @@ impl Dataset {
     }
 
     fn builders(self) -> IndexMap<String, DataTableBuilder> {
-        let name = "statement";
-        let mut builder = DataTableBuilder::from_path(&format!("{name}.tsv"));
+        let mut builder = DataTableBuilder::from_path("terminology/statement.tsv");
         builder
             .column("subject")
             .sql_type("TEXT")
@@ -912,7 +906,7 @@ impl Dataset {
         }
         let statement_builder = builder;
 
-        let mut builder = DataTableBuilder::from_path(&format!("terminology.tsv"));
+        let mut builder = DataTableBuilder::from_path("terminology/terminology.tsv");
         builder
             .column("label")
             .sql_type("TEXT")
