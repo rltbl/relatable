@@ -72,6 +72,20 @@ pub struct Cli {
 // in the usage statement that is printed when valve is run with the option `--help`.
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Initialize a database
+    Init {
+        /// Overwrite an existing database
+        #[arg(long, action = ArgAction::SetTrue)]
+        force: bool,
+
+        #[arg(value_name = "PATH",
+              num_args=1,
+              default_value = "src/schema/table.tsv",
+              action = ArgAction::Set,
+              help = "The path to the \"table\" table")]
+        path: String,
+    },
+
     /// Run a Relatable server
     Serve {
         /// Server host address
@@ -89,20 +103,6 @@ pub enum Command {
         /// Instruct the server to exit after this many seconds. Defaults to 0, i.e., no timeout.
         #[arg(long, default_value="0", action = ArgAction::Set)]
         timeout: usize,
-    },
-
-    /// Initialize a database
-    Init {
-        /// Overwrite an existing database
-        #[arg(long, action = ArgAction::SetTrue)]
-        force: bool,
-
-        #[arg(value_name = "PATH",
-              num_args=1,
-              default_value = "src/schema/table.tsv",
-              action = ArgAction::Set,
-              help = "The path to the \"table\" table")]
-        path: String,
     },
 
     /// Get data from the database
@@ -123,16 +123,10 @@ pub enum Command {
         subcommand: AddSubcommand,
     },
 
-    /// Move data around within a data table
+    /// Move data within a table
     Move {
         #[command(subcommand)]
         subcommand: MoveSubcommand,
-    },
-
-    /// Validate data
-    Validate {
-        #[command(subcommand)]
-        subcommand: ValidateSubcommand,
     },
 
     /// Delete data from the database
@@ -144,10 +138,10 @@ pub enum Command {
     /// Undo changes to the database
     Undo {},
 
-    /// Redo changes to the database that have been undone
+    /// Redo changes to the database
     Redo {},
 
-    /// Show recent changes to the database
+    /// List changes to the database
     History {
         #[arg(long, value_name = "CONTEXT", action = ArgAction::Set,
               help = "Number of lines of redo / undo context (0 = infinite)",
@@ -155,13 +149,19 @@ pub enum Command {
         context: usize,
     },
 
-    /// Load data into the datanase
+    /// Validate data
+    Validate {
+        #[command(subcommand)]
+        subcommand: ValidateSubcommand,
+    },
+
+    /// Load data into the database
     Load {
         #[command(subcommand)]
         subcommand: LoadSubcommand,
     },
 
-    /// Reload data into the datanase
+    /// Reload data into the database
     Reload {
         #[command(subcommand)]
         subcommand: ReloadSubcommand,
