@@ -889,15 +889,15 @@ impl Select {
 
             // If the select is using the text view, the query parameters must all be changed
             // to text:
-            if self.view_name == format!("{}_text", self.table_name) {
-                filter_params = filter_params
-                    .iter()
-                    .map(|param| match param {
-                        DbValue::Text(_) => param.clone(),
-                        _ => DbValue::Text(param.clone().into()),
-                    })
-                    .collect::<Vec<_>>();
-            }
+            // if self.view_name == format!("{}_text", self.table_name) {
+            //     filter_params = filter_params
+            //         .iter()
+            //         .map(|param| match param {
+            //             DbValue::Text(_) => param.clone(),
+            //             _ => DbValue::Text(param.clone().into()),
+            //         })
+            //         .collect::<Vec<_>>();
+            // }
 
             lines.push(format!("{keyword} {filter_sql}"));
             params.append(&mut filter_params);
@@ -950,15 +950,15 @@ impl Select {
 
         // If the select is using the text view, the query parameters must all be changed
         // to text:
-        if self.view_name == format!("{}_text", self.table_name) {
-            params = params
-                .iter()
-                .map(|param| match param {
-                    DbValue::Text(_) => param.clone(),
-                    _ => DbValue::Text(param.clone().into()),
-                })
-                .collect::<Vec<_>>();
-        }
+        // if self.view_name == format!("{}_text", self.table_name) {
+        //     params = params
+        //         .iter()
+        //         .map(|param| match param {
+        //             DbValue::Text(_) => param.clone(),
+        //             _ => DbValue::Text(param.clone().into()),
+        //         })
+        //         .collect::<Vec<_>>();
+        // }
 
         Ok((lines.join("\n"), params))
     }

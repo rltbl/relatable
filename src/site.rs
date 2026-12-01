@@ -60,6 +60,9 @@ impl Page {
         let x = selection.column_index(&result_set.columns);
 
         let mut select = Select::from(&result_set.select.table_name);
+        if select.view_name.is_empty() {
+            select.view_name = format!("{}_union", select.table_name);
+        }
         select.where_eq("_id", row_id)?;
         let (sql, params) = select
             .to_sql(&rltbl.pool.syntax().name())
@@ -79,8 +82,8 @@ impl Page {
         let y: RowID = rltbl
             .pool
             .query(&sql, params)
-            .await
-            .and_then(|rs| rs.try_into_value())
+            .await?
+            .try_into_value()
             .unwrap_or(-1);
 
         Ok((x, y))
@@ -218,13 +221,13 @@ mod tests {
         select.order_by("value");
         let result_set = rltbl.fetch(&select).await?;
         let actual = Page::find_selection(&rltbl, &result_set, &selection).await?;
-        assert_eq!((5, 76), actual);
+        assert_eq!((5, 62), actual);
 
         let mut select = Select::from("data");
         select.order_by_desc("value");
         let result_set = rltbl.fetch(&select).await?;
         let actual = Page::find_selection(&rltbl, &result_set, &selection).await?;
-        assert_eq!((5, 160), actual);
+        assert_eq!((5, 174), actual);
 
         rltbl.drop_test().await
     }
