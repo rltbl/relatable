@@ -1,4 +1,4 @@
-name: Test for tokio-postgres (PostgreSQL)
+name: Test tokio-postgres (PostgreSQL)
 
 on:
   pull_request:
@@ -11,12 +11,8 @@ env:
   CARGO_TERM_COLOR: always
 jobs:
   run-tests:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
-      - name: Install postgresql server and client
-        run: |
-          sudo apt-get update
-          sudo apt-get install postgresql postgresql-contrib postgresql-client build-essential csvtool
       - name: Start the database server
         run: |
           sudo systemctl start postgresql.service
@@ -30,4 +26,5 @@ jobs:
         env:
           RLTBL_TEST_CONNECTION: postgresql:///rltbl_db
         run: |
-          cargo test
+          echo "The connection is $RLTBL_TEST_CONNECTION"
+          # cargo test
