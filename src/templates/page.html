@@ -90,6 +90,7 @@
   </nav>
 
   <div id="content" class="container-fluid">
+    {{ message|safe }}
     {% block content %}
     {% endblock %}
   </div>

@@ -74,7 +74,8 @@ async fn get_root(
     State(rltbl): State<Arc<Relatable>>,
     Query(query_params): Query<QueryParams>,
     session: Session<SessionNullPool>,
-) -> impl IntoResponse {
+    header_map: HeaderMap,
+) -> Response<Body> {
     tracing::info!("request root {query_params:?}");
 
     if rltbl.server_auth == ServerAuth::Token {
@@ -86,6 +87,23 @@ async fn get_root(
         }
     }
 
+    // Display a welcome message
+    if let Ok(welcome) = std::env::var("RLTBL_WELCOME") {
+        let username = get_username(&rltbl, &header_map, &session).unwrap_or_default();
+        let site = rltbl.get_site(&username).await;
+        let page = Page::default();
+        let context = json!({
+            "site": site,
+            "page": page,
+            "message": welcome,
+        });
+        return match rltbl.render(&format!("page.html"), context) {
+            Ok(html) => Html(html).into_response(),
+            Err(error) => get_500(&error),
+        };
+    }
+
+    // Otherwise, redirect to the table table.
     let table = match rltbl
         .pool
         .query(r#"SELECT "table" FROM "table" ORDER BY _order LIMIT 1"#, ())
@@ -97,7 +115,7 @@ async fn get_root(
         },
         Err(_) => "table".to_string(),
     };
-    Redirect::permanent(format!("{}/table/{table}", rltbl.root).as_str())
+    Redirect::permanent(format!("{}/table/{table}", rltbl.root).as_str()).into_response()
 }
 
 async fn main_js() -> impl IntoResponse {
