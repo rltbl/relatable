@@ -150,10 +150,7 @@ UNKNOWN LOGIC {{object|pprint|safe}}
 
 {% block content %}
 <div class="float-end mt-1">
-  <a class="btn btn-outline-primary" href="{{site.root}}/{{page.path}}/{{table.table}}">
-    <i class="bi bi-funnel"></i>
-    Clear Filters
-  </a>
+  {#
   <div class="btn-group">
     <a class="btn btn-outline-primary dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown"
       aria-expanded="false">
@@ -169,19 +166,19 @@ UNKNOWN LOGIC {{object|pprint|safe}}
     <i class="bi bi-plus"></i>
     Append Row
   </a>
+  #}
 </div>
 <h1>{{ table.table }}</h1>
 {% if result.select.filters %}
 <p>
-  <a class="btn btn-sm btn-warning" href="{{site.root}}/{{page.path}}/{{table.name}}">
+  <a class="btn btn-sm btn-warning" href="{{site.root}}/{{page.path}}/{{table.table}}">
     <i class="bi bi-x-square"></i>
     Clear Filters
   </a>
   {% for filter in result.select.filters %}
-  <a class="btn btn-sm btn-secondary" href="#">
+  <a class="btn btn-sm btn-secondary" href="{{ filter.clear }}">
     <i class="bi bi-x-square"></i>
-    {{filter['table'] + '.' if filter['table'] !=
-    result['table']['name']}}{{filter['column']}} = {{filter['value']}}
+    {{ filter.display }}
   </a>
   {% endfor %}
 </p>
