@@ -12,7 +12,7 @@ use rltbl::{
     core::{Relatable, RelatableBuilder, RelatableError, RowID},
     result_set::ResultSet,
     row::Row,
-    select::{joined_query, Format, QueryParams, Select},
+    select::{joined_query, Filter, Format, QueryParams, Select},
     user::Cursor,
 };
 use rltbl_db::JsonRow;
@@ -206,6 +206,35 @@ fn get_username(
     }
 }
 
+/// Update the ResultSet with more UI information.
+fn result_to_json(result: &ResultSet, base: &str) -> JsonValue {
+    let mut result_json = json!(result);
+    for filter_json in result_json
+        .get_mut("select")
+        .and_then(|s| s.as_object_mut())
+        .and_then(|s| s.get_mut("filters"))
+        .and_then(|s| s.as_array_mut())
+        .unwrap()
+    {
+        let filter: Filter = serde_json::from_value(filter_json.clone()).unwrap();
+        let filter_json = filter_json.as_object_mut().unwrap();
+        filter_json.insert("display".to_string(), json!(filter.to_string()));
+        let mut without_select = result.select.clone();
+        without_select.filters = without_select
+            .filters
+            .into_iter()
+            .filter(|f| *f != filter)
+            .collect();
+        filter_json.insert(
+            "clear".to_string(),
+            json!(&without_select
+                .to_url(&base, &Format::Default)
+                .unwrap_or_default()),
+        );
+    }
+    result_json
+}
+
 async fn get_table(
     State(rltbl): State<Arc<Relatable>>,
     Path(path): Path<String>,
@@ -214,6 +243,8 @@ async fn get_table(
     header_map: HeaderMap,
 ) -> Response<Body> {
     // tracing::info!("get_table({rltbl:?}, {path}, {query_params:?})");
+
+    let base = format!("{}/table", rltbl.root);
 
     // Allow any user or anonymous.
     let username = get_username(&rltbl, &header_map, &session).unwrap_or_default();
@@ -253,10 +284,11 @@ async fn get_table(
         }
     }
 
+    let result_json = result_to_json(&result, &base);
     let content = json!({
         "site": site,
         "page": page,
-        "result": result
+        "result": result_json
     });
     respond(&rltbl, &format, "table", &content).await
 }
@@ -318,6 +350,8 @@ async fn get_tableset(
     header_map: HeaderMap,
 ) -> Response<Body> {
     tracing::trace!("get_tableset({rltbl:?}, {tableset_name}, {path}, {query_params:?})");
+
+    let base = format!("{}/tableset/{tableset_name}", rltbl.root);
 
     let format = match Format::try_from(&path) {
         Ok(format) => format,
@@ -495,20 +529,22 @@ async fn get_tableset(
             Err(message) => return get_404(&anyhow!(message)).into_response(),
         };
 
+        let result_json = result_to_json(&result, &base);
         let content = json!({
             "site": site,
             "page": page,
-            "result": result,
+            "result": result_json,
             "graph_name": select.table_name,
             "graph": output,
         });
 
         respond(&rltbl, &format, mode, &content).await
     } else {
+        let result_json = result_to_json(&result, &base);
         let content = json!({
            "site": site,
            "page": page,
-           "result": result,
+           "result": result_json,
         });
         respond(&rltbl, &format, mode, &content).await
     }

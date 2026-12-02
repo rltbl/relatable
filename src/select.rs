@@ -3,6 +3,7 @@
 //! This is [relatable](crate) (rltbl::[select](crate::select)).
 
 use crate::{self as rltbl, core::RowID, site::Selection, structure::Structure};
+use itertools::Itertools;
 use rltbl::{
     core::{Relatable, RelatableError, DEFAULT_LIMIT},
     site::{Page, Tab},
@@ -1401,6 +1402,24 @@ impl Filter {
         operator.to_string()
     }
 
+    pub fn get_op(&self) -> String {
+        let operator = match self {
+            Filter::Like { .. } => "like",
+            Filter::Equal { .. } => "=",
+            Filter::NotEqual { .. } => "!=",
+            Filter::GreaterThan { .. } => ">",
+            Filter::GreaterThanOrEqual { .. } => ">=",
+            Filter::LessThan { .. } => "<",
+            Filter::LessThanOrEqual { .. } => "<=",
+            Filter::Is { .. } => "is",
+            Filter::IsNot { .. } => "is not",
+            Filter::In { .. } => "in",
+            Filter::NotIn { .. } => "not in",
+            Filter::Subquery { operator, .. } => operator,
+        };
+        operator.to_string()
+    }
+
     pub fn get_values(&self) -> Vec<DbValue> {
         match self {
             Filter::Like { value, .. } => vec![value.clone()],
@@ -1673,6 +1692,31 @@ impl Filter {
             }
             _ => self.to_sql(sql_param),
         }
+    }
+}
+
+impl std::fmt::Display for Filter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let table = self.get_table();
+        let column = self.get_column();
+        let operator = self.get_op();
+        let lhs = if table != "" {
+            format!("{table}.{column}")
+        } else {
+            column
+        };
+        let rhs = match operator.as_str() {
+            "in" | "not in" => format!(
+                "({})",
+                self.get_values()
+                    .into_iter()
+                    .map(|v| v.to_string())
+                    .collect_vec()
+                    .join(",")
+            ),
+            _ => self.get_value().unwrap_or_default(),
+        };
+        write!(f, "{lhs} {operator} {rhs}")
     }
 }
 
