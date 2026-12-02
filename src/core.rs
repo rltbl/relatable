@@ -1244,10 +1244,11 @@ impl Relatable {
         let schema = self.schema().await.unwrap_or_default();
         let mut users: IndexMap<String, UserCursor> = self
             .user_table()
-            .map()
+            .recent()
             .await
             .into_iter()
-            .map(|(name, user)| {
+            .map(|user| {
+                let name = user.name.clone();
                 let mut user = user.clone();
                 user.cursor = schema.resolve_cursor(&user.cursor);
                 (name, user)

@@ -170,16 +170,43 @@ impl<'a> UserTable<'a> {
         Ok(())
     }
 
+    /// Return a list of all users.
     pub async fn list(&self) -> Vec<UserCursor> {
-        let sql = r#"SELECT * FROM "user""#;
+        let sql = r#"SELECT "name", "color", "cursor", CAST("datetime" AS TEXT) AS "datetime" FROM "user" ORDER BY "name""#;
         self.pool
             .query(sql, ())
             .await
             .unwrap_or_default()
+            .remove_nulls()
             .try_into_vec()
             .unwrap_or_default()
     }
 
+    /// Return a map of recent users.
+    pub async fn recent(&self) -> Vec<UserCursor> {
+        let condition = match self.pool.syntax().name() {
+            "sqlite" => "datetime('now', '-1 hour')",
+            "postgres" => "NOW() - interval '1 hour'",
+            _ => unimplemented!(),
+        };
+        let sql = format!(
+            r#"
+SELECT "name", "color", "cursor", CAST("datetime" AS TEXT) AS "datetime"
+FROM "user"
+WHERE "datetime" > {condition}
+ORDER BY "name"
+            "#
+        );
+        self.pool
+            .query(&sql, ())
+            .await
+            .unwrap_or_default()
+            .remove_nulls()
+            .try_into_vec()
+            .unwrap_or_default()
+    }
+
+    /// Return a map from user name to users.
     pub async fn map(&self) -> IndexMap<String, UserCursor> {
         self.list()
             .await
@@ -187,10 +214,6 @@ impl<'a> UserTable<'a> {
             .map(|user| (user.name.to_string(), user))
             .collect()
     }
-
-    // TODO: upsert
-    // TODO: update_cursor(username, cursor)
-    // TODO: recent(username) -- recent users excluding this user
 }
 
 #[cfg(test)]
@@ -256,6 +279,41 @@ mod tests {
         table.update_cursor("foo", &cursor).await?;
         let user3 = table.get_or_insert("foo").await;
         assert_ne!(user1, user3);
+
+        // assert!(false, "DONE");
+        rltbl.drop_test().await
+    }
+
+    #[tokio::test]
+    async fn test_user_recent() -> Result<()> {
+        let rltbl = RelatableBuilder::test("test_user_recent")
+            .init(true)
+            .await?;
+        let table = rltbl.user_table();
+
+        let user1 = table.get_or_insert("user1").await;
+        let actual = table.list().await;
+        println!("{actual:?}");
+        assert_eq!(1, actual.len());
+
+        let datetime = match rltbl.pool.syntax().name() {
+            "sqlite" => "datetime('now', '-1 day')",
+            "postgres" => "NOW() - interval '1 day'",
+            _ => unimplemented!(),
+        };
+        let sql = format!(
+            r#"INSERT INTO "user" VALUES ('user2', '#000000', '{{"table":"table","row":1,"column":"table"}}', {datetime})"#
+        );
+        rltbl.pool.execute(&sql, ()).await?;
+
+        let actual = table.list().await;
+        println!("{actual:?}");
+        assert_eq!(2, actual.len());
+
+        let expected = vec![user1];
+        let actual = table.recent().await;
+        println!("{actual:?}");
+        assert_eq!(expected, actual);
 
         // assert!(false, "DONE");
         rltbl.drop_test().await

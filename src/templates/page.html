@@ -66,22 +66,19 @@
             </a>
             <ul class="dropdown-menu">
               {% for username, user in site.users|items %}
-              <li>
-                <a class="dropdown-item" href="{{site.root}}/table/{{user.cursor.table}}">
-                  <i class="bi bi-circle-fill" style="color: {{user.color}}"></i>
-                  {{ username }}
-                </a>
+              <li class="dropdown-item">
+                <i class="bi bi-circle-fill" style="color: {{user.color}}"></i>
+                {{ username }}
               </li>
               {% endfor %}
             </ul>
           </li>
           {% endif %}
           {% if site.user.name %}
-          <li class="nav-item dropdown">
-            <a class="nav-link dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false"
-              data-bs-auto-close="outside">
+          <li class="nav-item">
+            <span class="nav-link">
               {{ site.user.name }}
-            </a>
+            </span>
           </li>
           {% endif %}
         </ul>
