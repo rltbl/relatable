@@ -653,14 +653,27 @@ impl Relatable {
         Ok(DatatypeTable::from(table))
     }
 
-    // TODO: Continue from here.
-
     /// Get all the defined datatypes.
     pub async fn datatypes(&self) -> Datatypes {
         match self.datatype_table().await {
             Ok(datatype_table) => datatype_table.get().await,
             Err(_) => Datatypes::default(),
         }
+    }
+
+    // TODO: Improve this
+    pub fn is_editable(&self, username: &str, table_name: &str) -> bool {
+        if self.readonly {
+            return false;
+        }
+        if username.is_empty() {
+            return false;
+        }
+        let not_editable = ["table", "column", "datatype", "message"];
+        if not_editable.contains(&table_name) {
+            return false;
+        }
+        return true;
     }
 
     pub async fn schema(&self) -> Result<Schema> {

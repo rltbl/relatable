@@ -22,10 +22,12 @@
       {% endfor %}
     </ul>
   </div>
+  {% if page.editable %}
   <a class="btn btn-outline-primary" href="{{site.root}}/add-row/{{table.table}}">
     <i class="bi bi-plus"></i>
     Append Row
   </a>
+  {% endif %}
 </div>
 <h1>{{ table.table }}</h1>
 {% if result.select.filters %}

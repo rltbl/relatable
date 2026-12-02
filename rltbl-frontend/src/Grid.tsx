@@ -186,6 +186,8 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   const table = result.table.table;
   const height = grid_args.height;
 
+  const editable = rltbl.page.editable;
+
   const [numRows, setNumRows] = React.useState(result.range.total);
 
   const columns: Column[] = React.useMemo(() => {
@@ -342,11 +344,11 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
 
   // Poll for new data.
   React.useEffect(() => {
-    if (site.editable === true) {
+    if (editable === true) {
       const interval = setInterval(pollData, 5000);
       return () => clearInterval(interval);
     }
-  }, [site.editable, pollData, dataRef]);
+  }, [pollData, dataRef]);
 
   // Scroll to selection
   React.useEffect(() => {
@@ -369,7 +371,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     if (kind === "dropdown") {
       return {
         kind: GridCellKind.Custom,
-        allowOverlay: site.editable,
+        allowOverlay: editable,
         copyData: text,
         data: {
           kind: "dropdown-cell",
@@ -390,7 +392,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     return {
       kind: GridCellKind.Text,
       data: String(text),
-      allowOverlay: site.editable,
+      allowOverlay: editable,
       displayData: String(text),
     };
   }, [site, columns]);

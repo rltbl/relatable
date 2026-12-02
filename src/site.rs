@@ -28,6 +28,7 @@ pub struct Site {
 pub struct Page {
     pub path: String,
     pub formats: IndexMap<String, String>,
+    pub editable: bool,
     pub tableset: String,
     pub tab_groups: Vec<Tab>,
     pub tabs: Vec<Tab>,
@@ -39,6 +40,7 @@ impl Default for Page {
         Self {
             path: Default::default(),
             formats: Default::default(),
+            editable: true,
             tableset: Default::default(),
             tab_groups: Default::default(),
             tabs: Default::default(),

@@ -11,6 +11,7 @@
       Excude this value
     </a>
   </li>
+  {% if page.editable %}
   <li>
     <hr class="dropdown-divider">
   </li>
@@ -32,6 +33,7 @@
       Delete row
     </a>
   </li>
+  {% endif %}
   {% if cell.messages %}
   <li>
     <hr class="dropdown-divider">

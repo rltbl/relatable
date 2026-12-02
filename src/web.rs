@@ -283,6 +283,7 @@ async fn get_table(
                 .unwrap_or((-1, -1));
         }
     }
+    page.editable = rltbl.is_editable(&username, &select.table_name);
 
     let result_json = result_to_json(&result, &base);
     let content = json!({
@@ -316,6 +317,9 @@ async fn post_table(
         Ok(username) => username,
         Err(error) => return get_401(&error),
     };
+    if !rltbl.is_editable(&username, &path) {
+        return get_404(&anyhow!("Not authorized to edit {path}"));
+    }
 
     match rltbl
         .set_value(
@@ -498,6 +502,7 @@ async fn get_tableset(
             &tabs,
         )
         .unwrap_or_default();
+    page.editable = rltbl.is_editable(&username, &select.table_name);
 
     // Find the selection
     if matches!(format, Format::Html | Format::Default) {
@@ -615,6 +620,8 @@ async fn get_row_menu(
     tracing::info!("get_row_menu({table_name}, {row_id})");
     let username = get_username(&rltbl, &header_map, &session).unwrap_or_default();
     let site = rltbl.get_site(&username).await;
+    let mut page = Page::default();
+    page.editable = rltbl.is_editable(&username, &table_name);
     let table = match rltbl.get_table_old(&table_name).await {
         Ok(table) => table,
         Err(error) => return get_404(&error),
@@ -633,7 +640,7 @@ async fn get_row_menu(
         },
         Err(error) => return get_500(&error.into()),
     };
-    match rltbl.render("row_menu.html", context! {site, table, row}) {
+    match rltbl.render("row_menu.html", context! {site, page, table, row}) {
         Ok(html) => Html(html).into_response(),
         Err(error) => return get_500(&error),
     }
@@ -688,6 +695,8 @@ async fn get_cell_menu(
     tracing::info!("get_cell_menu({table_name}, {row_id}, {column})");
     let username = get_username(&rltbl, &header_map, &session).unwrap_or_default();
     let site = rltbl.get_site(&username).await;
+    let mut page = Page::default();
+    page.editable = rltbl.is_editable(&username, &table_name);
     let table = match rltbl.get_table_old(&table_name).await {
         Ok(table) => table,
         Err(error) => return get_404(&error),
@@ -707,7 +716,10 @@ async fn get_cell_menu(
         Err(error) => return get_500(&error.into()),
     };
     let cell = row.cells.get(&column);
-    match rltbl.render("cell_menu.html", context! {site, table, row, column, cell}) {
+    match rltbl.render(
+        "cell_menu.html",
+        context! {site, page, table, row, column, cell},
+    ) {
         Ok(html) => Html(html).into_response(),
         Err(error) => {
             tracing::error!("{error:?}");
@@ -842,6 +854,10 @@ async fn add_row(
     if rltbl.readonly {
         return forbid().into();
     }
+    if !rltbl.is_editable(&username, &table) {
+        return get_404(&anyhow!("Not authorized to edit {table}"));
+    }
+
     let json_row = JsonRow::new();
     match rltbl.add_row(&username, &table, after_id, &json_row).await {
         Ok(mut history) => {
@@ -874,6 +890,9 @@ async fn delete_row(
         Ok(username) => username,
         Err(error) => return get_401(&error),
     };
+    if !rltbl.is_editable(&username, &table) {
+        return get_404(&anyhow!("Not authorized to edit {table}"));
+    }
 
     match rltbl.delete_row(&username, &table, row_id).await {
         Ok(mut history) => {
