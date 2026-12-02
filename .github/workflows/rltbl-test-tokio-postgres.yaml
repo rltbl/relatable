@@ -27,6 +27,7 @@ jobs:
       - name: Check out repository code
         uses: actions/checkout@v3
       - name: Run tests
-        env: RLTBL_TEST_CONNECTION: postgresql:///rltbl_db
+        env:
+          RLTBL_TEST_CONNECTION: postgresql:///rltbl_db
         run: |
           cargo test
