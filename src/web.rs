@@ -81,7 +81,7 @@ async fn get_root(
     if rltbl.server_auth == ServerAuth::Token {
         if let Some(token) = query_params.get("token") {
             if token == &rltbl.server_token {
-                println!("Setting user to {}", rltbl.server_user);
+                // println!("Setting user to {}", rltbl.server_user);
                 session.set("username", rltbl.server_user.clone());
             }
         }
@@ -1021,17 +1021,31 @@ pub async fn app(rltbl: Relatable, host: &str, port: &u16, timeout: &usize) -> R
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr).await.expect("valid TCP address");
     let address = format!("http://{}", listener.local_addr()?);
+    let url = match auth {
+        ServerAuth::Token => format!("{address}/?token={token}"),
+        _ => address.clone(),
+    };
     let message = match auth {
-        ServerAuth::None => format!("read-only mode:\n    {address}"),
+        ServerAuth::None => format!("read-only mode:"),
         ServerAuth::Local => {
-            format!("single-user mode for '{user}' with no authentication:\n    {address}")
+            format!("single-user mode for '{user}' with no authentication:")
         }
         ServerAuth::Token => {
-            format!("single-user mode for '{user}' with token authentication:\n    {address}/?token={token}")
+            format!("single-user mode for '{user}' with token authentication:")
         }
-        ServerAuth::XUser => format!("multi-user mode trusting X-User header:\n    {address}"),
+        ServerAuth::XUser => format!("multi-user mode trusting X-User header:"),
     };
-    println!("Running Relatable server in {message}");
+    println!("Running Relatable server in {message}\n    {url}");
+
+    // Open the URL in a local browser
+    if host == "localhost" && *port == 0 && *timeout == 0 {
+        match auth {
+            ServerAuth::None | ServerAuth::Local | ServerAuth::Token => {
+                open::that(url)?;
+            }
+            _ => (),
+        };
+    }
 
     // Run the server with graceful shutdown
     if *timeout == 0 {

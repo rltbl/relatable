@@ -89,7 +89,7 @@ pub enum Command {
     /// Run a Relatable server
     Serve {
         /// Server host address
-        #[arg(long, default_value="0.0.0.0", action = ArgAction::Set)]
+        #[arg(long, default_value="127.0.0.1", action = ArgAction::Set)]
         host: String,
 
         /// Server port

@@ -50,6 +50,7 @@ whoami = "1.5.2"
 rltbl_db = { git = "https://github.com/rltbl/rltbl_db.git", default-features = false, optional = true }
 tabld = { git = "https://github.com/jamesaoverton/tabld.rs.git" }
 url = "2.5.9"
+open = "5.4.5"
 
 [dev-dependencies]
 pretty_assertions = "1.4.1"
