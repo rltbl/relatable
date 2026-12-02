@@ -42,6 +42,8 @@ pub struct Message {
     pub message: String,
     /// An optional suggestion to fix the problem.
     pub suggestion: Option<String>,
+    /// An optional confidence level, as a percentage.
+    pub confidence: Option<u32>,
 }
 
 /// Represents the special "message" table.
@@ -105,6 +107,10 @@ impl<'a> SimpleTable for MessageTable<'a> {
                 .sql_type("TEXT")
                 .build()
                 .unwrap(),
+            ColumnBuilder::new(self.table_name(), "confidence")
+                .sql_type("INTEGER")
+                .build()
+                .unwrap(),
         ]
         .into()
     }
@@ -149,7 +155,8 @@ mod tests {
   "level" TEXT,
   "rule" TEXT,
   "message" TEXT,
-  "suggestion" TEXT
+  "suggestion" TEXT,
+  "confidence" INTEGER
 );"#,
             table.ddl()
         )

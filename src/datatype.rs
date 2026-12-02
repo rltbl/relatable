@@ -264,8 +264,12 @@ impl Datatype {
                                     .pool
                                     .update(
                                         "message",
-                                        &["message_id", "suggestion"],
-                                        &[row! { "message_id" => message_id, "suggestion" => trimmed }],
+                                        &["message_id", "suggestion", "confidence"],
+                                        &[row! {
+                                            "message_id" => message_id,
+                                            "suggestion" => trimmed,
+                                            "confidence" => 100
+                                        }],
                                     )
                                     .await?;
                             }
