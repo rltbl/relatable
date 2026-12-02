@@ -1,4 +1,4 @@
-name: Test tokio-postgres (PostgreSQL)
+name: Test for tokio-postgres (PostgreSQL)
 
 on:
   pull_request:
