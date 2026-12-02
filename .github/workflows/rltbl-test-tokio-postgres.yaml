@@ -18,10 +18,12 @@ jobs:
           sudo systemctl start postgresql.service
       - name: Create the rltbl_db database
         run: |
-          sudo su - postgres -c "createuser runner"
-          sudo su - postgres -c "createdb -O runner rltbl_db"
+          sudo su - postgres -c "createdb rltbl_db"
       - name: Check out repository code
         uses: actions/checkout@v7
       - name: Run tests
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
         run: |
           RLTBL_TEST_CONNECTION='postgresql:///rltbl_db' cargo test
