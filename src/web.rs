@@ -17,6 +17,7 @@ use rltbl::{
 };
 use rltbl_db::JsonRow;
 use serde::{Deserialize, Serialize};
+use tabld::model::CLASS;
 
 use std::io::Write;
 
@@ -458,8 +459,12 @@ async fn get_tableset(
     if mode == "tree" {
         // If there are no filters, display the owl:Ontology.
         let iri = if original_select.filters.is_empty() {
-            // "https://example.org/vaccine".to_string()
-            "http://purl.obolibrary.org/obo/BFO_0000040".to_string()
+            CLASS.to_string()
+        } else if let Some(iri) = query_params
+            .get("statement.subject")
+            .and_then(|s| s.strip_prefix("eq."))
+        {
+            iri.to_string()
         } else {
             match result.rows.first().and_then(|row| row.cells.get("subject")) {
                 Some(subject) => subject.text.clone(),

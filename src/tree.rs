@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use indexmap::{IndexMap, IndexSet};
 use rltbl_db::StringRow;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
@@ -7,7 +7,7 @@ use tabld::{
     model::{
         Graph, IndexedMemoryGraph, MemoryGraph, Object, Subject, ANNOTATION_PROPERTY, CLASS,
         DATATYPE, DATA_PROPERTY, OBJECT_PROPERTY, ONTOLOGY, OWL_TYPES, PLAIN, STRING, SUBCLASS_OF,
-        TYPE,
+        THING, TYPE,
     },
     prefix::Prefixes,
 };
@@ -114,18 +114,19 @@ pub fn get_owl_type(
     prefixes: &Prefixes,
     graph: &IndexedMemoryGraph,
     iri: &str,
-) -> Result<JsonMap<String, JsonValue>, String> {
+) -> Result<JsonMap<String, JsonValue>> {
     if !OWL_TYPES.contains(&iri) {
-        return Err(format!(r#"No such OWL type {iri}."#));
+        return Err(anyhow!(r#"No such OWL type {iri}."#));
     }
 
     let owl_types: Vec<String> = OWL_TYPES
         .iter()
-        .filter(|s| graph.roots(s).len() > 0)
+        // .filter(|s| graph.roots(s).len() > 0)
         .map(|s| s.to_string())
         .collect();
 
     let mut roots = graph.roots(iri);
+    // println!("ROOTS {roots:?}");
 
     let mut signature: BTreeSet<&String> = BTreeSet::new();
     signature.extend(owl_types.iter());
@@ -321,6 +322,7 @@ pub fn get_term_inner(
         map.insert(predicate, json!(objects));
     }
     let mut ancestors = graph.ancestors2(&iri, &inverses);
+    // println!("ANCESTORS {ancestors:?}");
     // let mut ancestors = graph.ancestors2(&iri, &[]);
     let i = iri.to_string();
     ancestors.insert(&i);
@@ -348,7 +350,7 @@ pub fn get_term_inner(
 
     let owl_types: Vec<String> = OWL_TYPES
         .iter()
-        .filter(|s| graph.roots(s).len() > 0)
+        // .filter(|s| graph.roots(s).len() > 0)
         .map(|s| s.to_string())
         .collect();
     let mut signature = subject.signature();
@@ -471,15 +473,51 @@ pub async fn get_term(
     table_name: &str,
     iri: &str,
 ) -> Result<JsonMap<String, JsonValue>> {
-    let sql = format!(
-        r#"WITH RECURSIVE ancestors(child, parent) AS (
-    SELECT '{iri}' AS child, object AS parent
+    let sql = if OWL_TYPES.contains(&iri) {
+        if iri == CLASS {
+            format!(
+                r#"WITH subjects(subject) AS (
+    SELECT subject
+    FROM "{table_name}"
+    WHERE predicate = '{TYPE}'
+      AND object = '{iri}'
+      AND datatype = '_ID'
+    EXCEPT
+    SELECT subject
+    FROM "{table_name}"
+    WHERE predicate = '{SUBCLASS_OF}'
+      AND object != '{THING}'
+)
+SELECT statement.*
+FROM "{table_name}" AS statement
+JOIN subjects ON statement.subject = subjects.subject
+"#
+            )
+        } else {
+            format!(
+                r#"WITH subjects(subject) AS (
+    SELECT DISTINCT SUBJECT
+    FROM "{table_name}"
+    WHERE predicate = '{TYPE}'
+      AND object = '{iri}'
+      AND datatype = '_ID'
+)
+SELECT statement.*
+FROM "{table_name}" AS statement
+JOIN subjects ON statement.subject = subjects.subject
+"#
+            )
+        }
+    } else {
+        format!(
+            r#"WITH RECURSIVE ancestors(child, parent) AS (
+    SELECT subject AS child, object AS parent
     FROM "{table_name}"
     WHERE subject = '{iri}'
       AND predicate = 'http://www.w3.org/2000/01/rdf-schema#subClassOf'
       AND datatype = '_ID'
     UNION
-    SELECT subject, object
+    SELECT subject AS child, object AS parent
     FROM "{table_name}" AS statement
     JOIN ancestors ON statement.subject = ancestors.parent
     WHERE predicate = 'http://www.w3.org/2000/01/rdf-schema#subClassOf'
@@ -554,7 +592,8 @@ WHERE subject IN (SELECT id FROM ids)
     'http://www.w3.org/1999/02/22-rdf-syntax-ns#type',
     'http://www.w3.org/2000/01/rdf-schema#label'
 );"#
-    );
+        )
+    };
 
     let mut graph = MemoryGraph::new();
     // let rows = rltbl.pool.query(&sql, ()).await?;
@@ -582,7 +621,9 @@ WHERE subject IN (SELECT id FROM ids)
             let obj = match Object::try_from(object, datatype) {
                 Ok(obj) => obj,
                 Err(err) => {
-                    println!("WARN: could not parse '{object}' as '{datatype}' because {err}");
+                    tracing::warn!(
+                        "WARN: could not parse '{object}' as '{datatype}' because {err}"
+                    );
                     continue;
                 }
             };
@@ -597,9 +638,13 @@ WHERE subject IN (SELECT id FROM ids)
     }
 
     let graph = IndexedMemoryGraph::from(graph);
-    println!("IRI {iri}");
-    let subject = graph.get(iri).unwrap();
-    get_term_inner(&PREFIXES, &graph, subject, iri)
+
+    if OWL_TYPES.contains(&iri) {
+        get_owl_type(&PREFIXES, &graph, iri)
+    } else {
+        let subject = graph.get(iri).cloned().unwrap_or_default();
+        get_term_inner(&PREFIXES, &graph, &subject, iri)
+    }
 }
 
 #[cfg(test)]
