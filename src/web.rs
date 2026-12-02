@@ -659,7 +659,7 @@ async fn get_column_menu(
     let mut operator = String::new();
     let mut value = String::new();
     let mut order = String::new();
-    for filter in select.filters {
+    for filter in &select.filters {
         let c = filter.get_column();
         if c == column {
             operator = filter.get_operator();
@@ -669,15 +669,15 @@ async fn get_column_menu(
             }
         }
     }
-    for (c, o) in select.order_by {
-        if c == column {
+    for (c, o) in &select.order_by {
+        if *c == column {
             order = format!("{o:?}");
         }
     }
     let site = rltbl.get_site(&username).await;
     match rltbl.render(
         "column_menu.html",
-        context! {site, table_name, column, operator, value, order},
+        context! {site, table_name, column, select, operator, value, order},
     ) {
         Ok(html) => Html(html).into_response(),
         Err(error) => {

@@ -224,8 +224,12 @@
     if (e.target.id === "filter-column") {
       e.preventDefault();
       if (e.submitter.id === "filter-clear") {
-        document.location = '{{site.root}}/{{page.path}}/{{table.table}}';
-      } else {
+        const column = document.getElementById("filter-value").name;
+        const params = new URLSearchParams(document.location.search);
+        params.delete(column);
+        params.delete(`${table}.${column}`);
+        document.location = `?${params.toString()}`;
+      } else if (e.submitter.id === "filter-add") {
         const column = document.getElementById("filter-value").name;
         var operator = document.getElementById("filter-operator").value;
         var value = document.getElementById("filter-value").value;
@@ -237,7 +241,22 @@
         } else if (operator === "is_not") {
           value = 'NULL';
         }
-        document.location = `?${column}=${operator}.${value}`;
+        const params = new URLSearchParams(document.location.search);
+        params.set(`${table}.${column}`, `${operator}.${value}`);
+        document.location = `?${params.toString()}`;
+      } else {
+        const column = document.getElementById("filter-value").name;
+        var operator = document.getElementById("filter-operator").value;
+        var value = document.getElementById("filter-value").value;
+        if (operator === "contains") {
+          operator = "like";
+          value = `* ${value} * `;
+        } else if (operator === "is") {
+          value = 'NULL';
+        } else if (operator === "is_not") {
+          value = 'NULL';
+        }
+        document.location = `?${table}.${column}=${operator}.${value}`;
       }
       return false;
     }

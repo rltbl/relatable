@@ -32,8 +32,18 @@
 
   <div class="row">
     <div class="d-flex justify-content-end">
-      <input id="filter-submit" class="btn btn-primary me-2" type="submit" value="OK" />
+      {% if value %}
+      <input id="filter-add" class="btn btn-primary me-2" type="submit" value="Update" />
+      {% if select.filters|length > 1 %}
+      <input id="filter-replace" class="btn btn-secondary me-2" type="submit" value="Replace" />
+      {% endif %}
       <input id="filter-clear" class="btn btn-outline-primary" type="submit" value="Clear" />
+      {% else %}
+      <input id="filter-add" class="btn btn-primary me-2" type="submit" value="Add" />
+      {% if select.filters %}
+      <input id="filter-replace" class="btn btn-secondary me-2" type="submit" value="Replace" />
+      {% endif %}
+      {% endif %}
     </div>
   </div>
 </form>
