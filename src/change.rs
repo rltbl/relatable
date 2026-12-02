@@ -151,6 +151,33 @@ impl Change {
             },
         }
     }
+
+    /// Get all the table IDs for this change.
+    pub fn table_ids(&self) -> Vec<TableID> {
+        match self {
+            Change::InsertRows { table_id, .. }
+            | Change::DeleteRows { table_id, .. }
+            | Change::MoveRows { table_id, .. }
+            | Change::UpdateRows { table_id, .. } => {
+                vec![*table_id]
+            }
+            Change::DeleteTables { table_ids, .. } => table_ids.clone(),
+        }
+    }
+
+    /// Get all the row IDs for this change.
+    pub fn row_ids(&self) -> Vec<RowID> {
+        match self {
+            Change::InsertRows { rows, .. } | Change::UpdateRows { rows, .. } => rows
+                .iter()
+                .map(|row| row.get("_id").and_then(|v| v.as_i32()).unwrap_or_default())
+                .collect(),
+            Change::DeleteRows { row_ids, .. } | Change::MoveRows { row_ids, .. } => {
+                row_ids.clone()
+            }
+            Change::DeleteTables { table_ids, .. } => table_ids.clone(),
+        }
+    }
 }
 
 impl Into<Cursor> for Change {

@@ -1489,6 +1489,17 @@ impl Relatable {
                 }
             }
         }
+
+        // Revalidate
+        let schema = self.schema().await?;
+        for table_id in original.table_ids() {
+            if let Some(table) = schema.table_by_id(table_id) {
+                let row_ids = original.row_ids();
+                let refs: Vec<&RowID> = row_ids.iter().collect();
+                self.validate_rows(&table.name, &refs).await?;
+            }
+        }
+
         Ok(Some(history))
     }
 
@@ -1585,6 +1596,17 @@ impl Relatable {
                 }
             }
         }
+
+        // Revalidate
+        let schema = self.schema().await?;
+        for table_id in original.table_ids() {
+            if let Some(table) = schema.table_by_id(table_id) {
+                let row_ids = original.row_ids();
+                let refs: Vec<&RowID> = row_ids.iter().collect();
+                self.validate_rows(&table.name, &refs).await?;
+            }
+        }
+
         Ok(Some(history))
     }
 

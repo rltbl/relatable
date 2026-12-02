@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::{
     self as rltbl,
@@ -38,6 +38,19 @@ impl History {
             Some(change) => change.render(tables),
             None => "No change".to_string(),
         }
+    }
+
+    /// Get the table IDs for all changes.
+    pub fn table_ids(&self) -> Vec<RowID> {
+        let table_id_set: BTreeSet<RowID> =
+            self.changes.iter().flat_map(|c| c.table_ids()).collect();
+        table_id_set.into_iter().collect()
+    }
+
+    /// Get the row IDs for all changes.
+    pub fn row_ids(&self) -> Vec<RowID> {
+        let row_id_set: BTreeSet<RowID> = self.changes.iter().flat_map(|c| c.row_ids()).collect();
+        row_id_set.into_iter().collect()
     }
 
     /// Get the URL for this history.
