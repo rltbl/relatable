@@ -3166,13 +3166,13 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
 
         let select = Select::from("participant");
         let expected = select.clone();
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "nothing to filter");
 
         let mut select = Select::from("participant");
         select.where_eq("participant_id", 1)?;
         let expected = select.clone();
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "nothing to join");
 
         let mut select = Select::from("participant");
@@ -3186,7 +3186,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
             right_table: "participant".to_string(),
             right_column: "_id".to_string(),
         }];
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "join text view to self");
 
         let mut select = Select::from("participant");
@@ -3203,7 +3203,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
         let mut expected = Select::from("participant");
         expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "join participant to specimen");
 
         let mut select = Select::from("participant");
@@ -3220,7 +3220,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
         let mut expected = Select::from("participant");
         expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "join participant to data");
 
         let mut select = Select::from("participant");
@@ -3246,7 +3246,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
         let mut expected = Select::from("participant");
         expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "join participant to investigation");
 
         let mut select = Select::from("participant");
@@ -3273,7 +3273,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
         let mut expected = Select::from("participant");
         expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(expected, actual, "join participant to arm and specimen");
 
         let mut select = Select::from("participant");
@@ -3308,7 +3308,7 @@ WHERE "sample_number" {output_symbol} ({sql_param_1}, {sql_param_2})"#
         let mut expected = Select::from("participant");
         expected.subquery("_id", "IN", &inner);
         expected.limit = 0;
-        let actual = joined_query(&rltbl, "vaccine", &select).await?;
+        let actual = joined_query(&rltbl, "data", &select).await?;
         assert_eq!(
             expected, actual,
             "join participant to investigation and arm and specimen"
