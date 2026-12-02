@@ -365,15 +365,15 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   const toCell: RowToCell<Row> = React.useCallback((rowData, col) => {
     const column_name = columns[col].id;
     const kind = columns[col].kind;
-    const value = rowData.cells[column_name].value;
+    const text = rowData.cells[column_name].text;
     if (kind === "dropdown") {
       return {
         kind: GridCellKind.Custom,
         allowOverlay: site.editable,
-        copyData: value,
+        copyData: text,
         data: {
           kind: "dropdown-cell",
-          value: value,
+          value: text,
           row: rowData.id,
           column: column_name,
           entry: null,
@@ -382,16 +382,16 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
     } else if (kind === "image") {
       return {
         kind: GridCellKind.Image,
-        data: [value],
+        data: [text],
         allowOverlay: false,
-        displayData: [value],
+        displayData: [text],
       };
     }
     return {
       kind: GridCellKind.Text,
-      data: String(value),
+      data: String(text),
       allowOverlay: site.editable,
-      displayData: String(value),
+      displayData: String(text),
     };
   }, [site, columns]);
 
@@ -422,7 +422,7 @@ export default function Grid(grid_args: { rltbl: any, height: number }) {
   );
 
   const [gridSelection, setGridSelection] = React.useState<GridSelection>(() => {
-    console.log("init selection", rltbl.page.selection);
+    // console.log("init selection", rltbl.page.selection);
     const selection = rltbl.page.selection;
     if (selection) {
       const x = selection[0];
