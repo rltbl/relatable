@@ -283,6 +283,7 @@ pub enum SetSubcommand {
 
 #[derive(Subcommand, Debug)]
 pub enum AddSubcommand {
+    /// Add one row to a table.
     Row {
         #[arg(long, action = ArgAction::Set)]
         after_id: Option<RowID>,
@@ -309,6 +310,15 @@ pub enum AddSubcommand {
 
         #[arg(value_name = "COLUMN", action = ArgAction::Set, help = COLUMN_HELP)]
         column: String,
+    },
+
+    /// Append all the rows from a file to a table.
+    File {
+        #[arg(value_name = "TABLE", action = ArgAction::Set, help = TABLE_HELP)]
+        table: String,
+
+        #[arg(value_name = "PATH", action = ArgAction::Set, help = "A file path")]
+        path: String,
     },
 }
 
@@ -1100,30 +1110,7 @@ pub async fn reload_table(cli: &Cli, path: &str, rltbl: &Relatable) -> Result<()
         }
     } else if path.ends_with(".owl") {
         let table = rltbl.get_table(&table_name).await?;
-
-        let rdfxml_input =
-            std::fs::read_to_string(path).expect(&format!("Read from file {path:?}"));
-        let graph = tabld::rdfxml::read(&rdfxml_input).expect("Read from string");
-
-        let user_rows = UserRows {
-            rows: graph
-                .triples()
-                .iter()
-                .map(|triple| UserRow {
-                    map: IndexMap::from_iter(
-                        [
-                            ("subject", triple.subject.clone()),
-                            ("predicate", triple.predicate.clone()),
-                            ("object", triple.object.object()),
-                            ("datatype", triple.object.datatype()),
-                            ("annotation", triple.object.annotation()),
-                        ]
-                        .map(|(k, v)| (k.into(), v.into())),
-                    ),
-                })
-                .collect(),
-        };
-
+        let user_rows = read_owl(path)?;
         table.drop().await?;
         table.create().await?;
         table.append(user_rows).await?;
@@ -1136,6 +1123,46 @@ pub async fn reload_table(cli: &Cli, path: &str, rltbl: &Relatable) -> Result<()
     }
 
     Ok(())
+}
+
+async fn add_file(cli: &Cli, table: &str, path: &str) {
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
+        .await
+        .expect("Connect error");
+
+    if path.ends_with(".owl") {
+        let table = rltbl.get_table(&table).await.expect("table to exist");
+        let user_rows = read_owl(path).expect("OWL file to exist");
+        table.append(user_rows).await.expect("append TabLD rows");
+    } else {
+        todo!();
+    }
+}
+
+fn read_owl(path: &str) -> Result<UserRows> {
+    let rdfxml_input = std::fs::read_to_string(path)?;
+    let graph = tabld::rdfxml::read(&rdfxml_input)?;
+
+    let user_rows = UserRows {
+        rows: graph
+            .triples()
+            .iter()
+            .map(|triple| UserRow {
+                map: IndexMap::from_iter(
+                    [
+                        ("subject", triple.subject.clone()),
+                        ("predicate", triple.predicate.clone()),
+                        ("object", triple.object.object()),
+                        ("datatype", triple.object.datatype()),
+                        ("annotation", triple.object.annotation()),
+                    ]
+                    .map(|(k, v)| (k.into(), v.into())),
+                ),
+            })
+            .collect(),
+    };
+    Ok(user_rows)
 }
 
 /// Save all of the tables to their configured locations, or to save_dir if it is given.
@@ -1229,6 +1256,7 @@ pub async fn process_command() {
             AddSubcommand::Message { table, row, column } => {
                 add_message(&cli, table, *row, column).await
             }
+            AddSubcommand::File { table, path } => add_file(&cli, table, path).await,
         },
         Command::Move { subcommand } => match subcommand {
             MoveSubcommand::Row { table, row, after } => move_row(&cli, table, *row, *after).await,
