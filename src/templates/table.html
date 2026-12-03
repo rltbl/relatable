@@ -11,10 +11,6 @@
 
 {% block content %}
 <div class="float-end mt-1">
-  <a class="btn btn-outline-primary" href="{{site.root}}/{{page.path}}/{{table.name}}">
-    <i class="bi bi-funnel"></i>
-    Clear Filters
-  </a>
   <div class="btn-group">
     <a class="btn btn-outline-primary dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown"
       aria-expanded="false">
@@ -26,12 +22,42 @@
       {% endfor %}
     </ul>
   </div>
-  <a class="btn btn-outline-primary" href="{{site.root}}/add-row/{{table.name}}">
+  {% if page.editable %}
+  <a class="btn btn-outline-primary" href="{{site.root}}/add-row/{{table.table}}">
     <i class="bi bi-plus"></i>
     Append Row
   </a>
+  {% endif %}
 </div>
-<h1>{{ table.name }}</h1>
+<h1>{{ table.table }}</h1>
+{% if result.select.filters %}
+<p>
+  <a class="btn btn-sm btn-warning" href="{{site.root}}/{{page.path}}/{{table.table}}">
+    <i class="bi bi-x-square"></i>
+    Clear Filters
+  </a>
+  {% for filter in result.select.filters %}
+  <a class="btn btn-sm btn-secondary" href="{{ filter.clear }}">
+    <i class="bi bi-x-square"></i>
+    {{ filter.display }}
+  </a>
+  {% endfor %}
+</p>
+{% endif %}
+
+{% if page.tab_groups %}
+<ul class="nav nav-tabs mb-2">
+  {% for tab in page.tab_groups %}
+  <li class="nav-item">
+    <a class="nav-link {{'active' if tab['active'] == true}} {{'disabled' if tab['disabled'] == true}}"
+      href="{{tab['url']}}">
+      {{tab['table']}}
+      <span id="tab-group-{{tab['table']}}-count" class="badge rounded-pill text-bg-secondary">...</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
 
 {% if page.tabs %}
 <ul class="nav nav-tabs mb-2">
@@ -55,7 +81,7 @@
     <thead>
       <tr>
         {% for column in columns %}
-        <th>{{ column.name }}</th>
+        <th>{{ column.column }}</th>
         {% endfor %}
       </tr>
     </thead>
@@ -80,6 +106,12 @@
   window.rltbl.result = {{result | tojson}};
   window.rltbl.grid = {};
 
+  for (var i = 0; i < window.rltbl.page.tab_groups.length; i++) {
+    var tab = window.rltbl.page.tab_groups[i];
+    // console.log("fetch " + i, tab);
+    fetch_count(tab);
+  }
+
   for (var i = 0; i < window.rltbl.page.tabs.length; i++) {
     var tab = window.rltbl.page.tabs[i];
     // console.log("fetch " + i, tab);
@@ -87,28 +119,33 @@
   }
 
   function fetch_count(tab) {
+    if (window.rltbl.page.tableset == "terminology" && tab['table'] == "ontology") {
+      document.getElementById("tab-" + tab['table'] + "-count").remove();
+      return;
+    }
     fetch(tab['count'])
       .catch(e => console.log("tab count error", tab, e))
       .then(response => response.json())
       .then(data => {
         // console.log("tab count result", tab, data);
-        document.getElementById("tab-" + tab['table'] + "-count").innerHTML = data;
+        try {
+          document.getElementById("tab-" + tab['table'] + "-count").innerHTML = data.toLocaleString();
+        } catch (e) { }
+        try {
+          document.getElementById("tab-group-" + tab['table'] + "-count").innerHTML = data.toLocaleString();
+        } catch (e) { }
       });
   }
 
 
   // Example: Use an autocomplete dropdown for 'penguin.island' column.
-  const table = {{result.table.name | tojson}};
+  const table = {{result.table.table | tojson}};
   var columns = {{result.columns | tojson}};
   for (var i = 0; i < columns.length; i++) {
-    var column_name = columns[i].name;
+    var column = columns[i];
     var kind = "text";
-    if (table === "penguin") {
-      if (column_name === "island") {
-        kind = "dropdown";
-      } else if (column_name === "review") {
-        kind = "image";
-      }
+    if (column.structure.startsWith("from(")) {
+      kind = "dropdown";
     }
     window.rltbl.result.columns[i].kind = kind;
   }
@@ -119,11 +156,36 @@
 
   window.rltbl.loadOptions = (row, column, inputValue, callback) => {
     const url = `{{site.root}}/cell-options/${table}/${row}/${column}?input=${inputValue}`;
+    // console.log("load options", url);
     const response = fetch(url)
       .catch(e => console.log("loadOptions", e))
       .then(response => response.json())
-      .then(data => callback(data));
+      .then(data => {
+        // console.log("loaded data", data);
+        callback(data);
+      });
   };
+
+  document.addEventListener('keydown', (event) => {
+    const isMod = event.ctrlKey || event.metaKey; // Handles Windows (Ctrl) & Mac (Cmd)
+    if (!isMod) return;
+
+    // Undo: Ctrl+Z or Cmd+Z
+    if (event.code === 'KeyZ' && !event.shiftKey) {
+      if (window.rltbl.site.undoable) {
+        event.preventDefault();
+        window.location = '{{site.root}}/undo';
+      }
+    }
+
+    // Redo: Ctrl+Y, Cmd+Y, Ctrl+Shift+Z, or Cmd+Shift+Z
+    if (event.code === 'KeyY' || (event.code === 'KeyZ' && event.shiftKey)) {
+      if (window.rltbl.site.redoable) {
+        event.preventDefault();
+        window.location = '{{site.root}}/redo';
+      }
+    }
+  });
 
   document.body.addEventListener("click", function (e) {
     if (e.target.id === "row-insert-above") {
@@ -162,8 +224,12 @@
     if (e.target.id === "filter-column") {
       e.preventDefault();
       if (e.submitter.id === "filter-clear") {
-        document.location = '{{site.root}}/{{page.path}}/{{table.name}}';
-      } else {
+        const column = document.getElementById("filter-value").name;
+        const params = new URLSearchParams(document.location.search);
+        params.delete(column);
+        params.delete(`${table}.${column}`);
+        document.location = `?${params.toString()}`;
+      } else if (e.submitter.id === "filter-add") {
         const column = document.getElementById("filter-value").name;
         var operator = document.getElementById("filter-operator").value;
         var value = document.getElementById("filter-value").value;
@@ -175,7 +241,22 @@
         } else if (operator === "is_not") {
           value = 'NULL';
         }
-        document.location = `?${column}=${operator}.${value}`;
+        const params = new URLSearchParams(document.location.search);
+        params.set(`${table}.${column}`, `${operator}.${value}`);
+        document.location = `?${params.toString()}`;
+      } else {
+        const column = document.getElementById("filter-value").name;
+        var operator = document.getElementById("filter-operator").value;
+        var value = document.getElementById("filter-value").value;
+        if (operator === "contains") {
+          operator = "like";
+          value = `* ${value} * `;
+        } else if (operator === "is") {
+          value = 'NULL';
+        } else if (operator === "is_not") {
+          value = 'NULL';
+        }
+        document.location = `?${table}.${column}=${operator}.${value}`;
       }
       return false;
     }

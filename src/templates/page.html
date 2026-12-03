@@ -14,7 +14,15 @@
 
   <nav class="navbar navbar-expand-md bg-body-tertiary">
     <div class="container-fluid">
-      <a class="navbar-brand" href="#">{{ site.title }}</a>
+      <a class="navbar-brand" href="{{site.root}}">{{ site.title }}</a>
+      <a id="rltbl-undo" class="nav-item btn btn-secondary {{ 'disabled' if not site.undoable }}"
+        href="{% if site.undoable %}{{site.root}}/undo{% else %}#{% endif %}" role="button">
+        <i class="bi bi-arrow-clockwise"></i>
+      </a>
+      <a id="rltbl-redo" class="ms-1 nav-item btn btn-secondary {{ 'disabled' if not site.redoable }}"
+        href="{% if site.redoable %}{{site.root}}/redo{% else %}#{% endif %}" role="button">
+        <i class="bi bi-arrow-clockwise"></i>
+      </a>
       <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent"
         aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">
         <span class="navbar-toggler-icon"></span>
@@ -31,6 +39,22 @@
               {% endfor %}
             </ul>
           </li>
+          <li class="nav-item">
+            <a class="nav-link" href="{{site.root}}/tableset/schema/table" role="button" aria-expanded="false">
+              Schema
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link" href="{{site.root}}/tableset/terminology/terminology" role="button"
+              aria-expanded="false">
+              Terminology
+            </a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link" href="{{site.root}}/tableset/data/investigation" role="button" aria-expanded="false">
+              Data
+            </a>
+          </li>
           {% block menus %}{% endblock %}
         </ul>
         <ul class="navbar-nav mb-2 mb-md-0">
@@ -42,60 +66,28 @@
             </a>
             <ul class="dropdown-menu">
               {% for username, user in site.users|items %}
-              <li>
-                <a class="dropdown-item" href="{{site.root}}/table/{{user.cursor.table}}">
-                  <i class="bi bi-circle-fill" style="color: {{user.color}}"></i>
-                  {{ username }}
-                </a>
+              <li class="dropdown-item">
+                <i class="bi bi-circle-fill" style="color: {{user.color}}"></i>
+                {{ username }}
               </li>
               {% endfor %}
             </ul>
           </li>
           {% endif %}
           {% if site.user.name %}
-          <li class="nav-item dropdown">
-            <a class="nav-link dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false"
-              data-bs-auto-close="outside">
+          <li class="nav-item">
+            <span class="nav-link">
               {{ site.user.name }}
-            </a>
-            <form class="dropdown-menu dropdown-menu-end" action="{{site.root}}/sign-in" method="POST">
-              <input type="hidden" name="redirect" value="{{site.root}}/table/{{table.name}}">
-              <button class="dropdown-item" type="submit">
-                <i class="bi bi-box-arrow-right"></i>
-                Sign out
-              </button>
-            </form>
+            </span>
           </li>
-          {% else %}
-          <li class="nav-item dropdown">
-            <button type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown"
-              aria-expanded="false" data-bs-auto-close="outside">
-              Sign in
-            </button>
-            <form class="dropdown-menu dropdown-menu-end form p-2" style="width: 22em" action="{{site.root}}/sign-in"
-              method="POST">
-              <div class="row g-2">
-                <div class="col-auto">
-                  <input class="form-control" type="text" name="username" placeholder="Username" value="{{username}}"
-                    aria-label="Username">
-                </div>
-                <div class="col-auto">
-                  <input type="hidden" name="redirect" value="{{site.root}}/table/{{table.name}}">
-                  <button class="btn btn-success" type="submit">
-                    <i class="bi bi-box-arrow-in-right"></i>
-                    Sign in
-                  </button>
-                </div>
-              </div>
+          {% endif %}
+        </ul>
       </div>
-      </li>
-      {% endif %}
-      </ul>
-    </div>
     </div>
   </nav>
 
   <div id="content" class="container-fluid">
+    {{ message|safe }}
     {% block content %}
     {% endblock %}
   </div>

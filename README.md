@@ -1,30 +1,31 @@
-# Relatable: Connect your data!
+# Relatable: Collect, Correct, Connect!
 
-Relatable (rltbl) is a tool for cleaning and connecting your data. It preserves invalid data while you're in the process of cleaning it, and it helps you connect your data to controlled terminologies and data standards. You can use Relatable as a web app, as a command-line tool, in a notebook like Jupyter, or from your favourite programming language.
+Relatable (rltbl) is a tool for collecting, correcting, and connecting your data.
 
-This early version of Relatable has a minimal feature set:
+It preserves invalid data while you're in the process of cleaning it, and it helps you connect your data to controlled terminologies and data standards. You can use Relatable as a web app, as a command-line tool, in a notebook like Jupyter, or from your favourite programming language.
 
-- read from a SQLite database at `.relatable/relatable.db`
-- look for a 'table' table with a column called 'table'
-- get text for any table listed in 'table' (and *only* those tables)
-
-The SQLite database could be one you created, or it could have been created by [VALVE](https://github.com/ontodev/valve.rs).
+This early version of Relatable has many missing features and bugs, but hopefully shows where we're headed!
 
 ## Install
 
-Use [Cargo](https://dev-doc.rust-lang.org/stable/cargo/index.html), the Rust package manager, to build Relatable. You can either:
+Download a binary for your platform from the [latest release](https://github.com/rltbl/relatable/releases/latest).
 
-1. use `cargo run` to compile and run a command, or
-2. use `cargo build` to compile an executable `target/debug/rltbl`
+Or use [Cargo](https://dev-doc.rust-lang.org/stable/cargo/index.html), the Rust package manager, to build Relatable with `cargo build`.
 
 ## Usage
 
-Run `rltbl help` to get a full list of commands and options. For example:
+Run `rltbl help` to get a full list of commands and options.
 
-- `rltbl get table <TABLE>` prints the named table
-- `rltbl get value <TABLE> <ROW> <COLUMN>` prints a single value
+Here's a quick way to get started:
 
-### Further reading:
+```shell
+# Initialize a demonstration database:
+rltbl demo --name vaccine --force
+# Run a local web server:
+rltbl serve
+```
+
+## Further reading:
 
 - [Editing your data](doc/history.md)
 - [Adding and removing messages](doc/message.md)
@@ -38,5 +39,5 @@ and [code of conduct](CODE_OF_CONDUCT.md).
 
 # License
 
-Copyright © 2024 [Knocean, Inc.](https://knocean.com)
+Copyright © 2026 [Knocean, Inc.](https://knocean.com)
 This project is [MIT](LICENSE) licensed.

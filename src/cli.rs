@@ -2,25 +2,34 @@
 //!
 //! This is [relatable](crate) (rltbl::[cli](crate::cli))
 
-use crate as rltbl;
+use crate::{
+    self as rltbl,
+    core::ServerAuth,
+    simple_table::SimpleTable,
+    tsv_table::{TsvTable, UserRow, UserRows},
+};
+use indexmap::IndexMap;
 use rltbl::{
-    core::{Change, ChangeAction, ChangeSet, Relatable, ValidationLevel},
+    core::{Relatable, RelatableBuilder, RowID, ValidationLevel},
     select::{Format, Select},
-    sql,
-    sql::{CachingStrategy, JsonRow, SqlParam, VecInto},
-    table::Table,
     web::{serve, serve_cgi},
 };
+use rltbl_db::{CachingStrategy, JsonRow, Value as DbValue};
 
 use ansi_term::Style;
 use anyhow::Result;
+use calamine::{open_workbook, Data as XlsxData, Reader, Xlsx};
 use clap::{ArgAction, Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
 use colored::Colorize;
 use promptly::prompt_opt;
-use regex::Regex;
 use serde_json::{json, to_string_pretty, Value as JsonValue};
-use std::{io, io::Write, path::Path};
+use std::{
+    io::{self, Write},
+    iter::zip,
+    path::Path,
+};
+use tabld::model::Graph;
 use tabwriter::TabWriter;
 
 static COLUMN_HELP: &str = "A column name or label";
@@ -36,10 +45,10 @@ static VALIDATION_LEVEL_HELP: &str = "One of 'none', 'sql_type', 'full'";
 pub struct Cli {
     /// Location of the database.
     #[arg(long, action = ArgAction::Set, env = "RLTBL_CONNECTION")]
-    database: Option<String>,
+    pub database: Option<String>,
 
     #[arg(long, action = ArgAction::Set, env = "RLTBL_USER")]
-    user: Option<String>,
+    pub user: Option<String>,
 
     /// Can be one of: JSON (that's it for now). If unspecified Relatable will attempt to read the
     /// environment variable RLTBL_INPUT. If that is also unset, the user will be presented with
@@ -51,8 +60,8 @@ pub struct Cli {
     verbose: Verbosity,
 
     /// One of: none, truncate, truncate_all, trigger, memory
-    #[arg(long, default_value = "trigger", action = ArgAction::Set)]
-    pub caching: CachingStrategy,
+    #[arg(long, action = ArgAction::Set)]
+    pub caching: Option<CachingStrategy>,
 
     // Subcommand:
     #[command(subcommand)]
@@ -68,6 +77,32 @@ pub enum Command {
         /// Overwrite an existing database
         #[arg(long, action = ArgAction::SetTrue)]
         force: bool,
+
+        #[arg(value_name = "PATH",
+              num_args=1,
+              default_value = "src/schema/table.tsv",
+              action = ArgAction::Set,
+              help = "The path to the \"table\" table")]
+        path: String,
+    },
+
+    /// Run a Relatable server
+    Serve {
+        /// Server host address
+        #[arg(long, default_value="127.0.0.1", action = ArgAction::Set)]
+        host: String,
+
+        /// Server port
+        #[arg(long, default_value="0", action = ArgAction::Set)]
+        port: u16,
+
+        /// Server authentication mode: none, token, x-user
+        #[arg(long, default_value="token", action = ArgAction::Set)]
+        auth: ServerAuth,
+
+        /// Instruct the server to exit after this many seconds. Defaults to 0, i.e., no timeout.
+        #[arg(long, default_value="0", action = ArgAction::Set)]
+        timeout: usize,
     },
 
     /// Get data from the database
@@ -88,16 +123,10 @@ pub enum Command {
         subcommand: AddSubcommand,
     },
 
-    /// Move data around within a data table
+    /// Move data within a table
     Move {
         #[command(subcommand)]
         subcommand: MoveSubcommand,
-    },
-
-    /// Validate data
-    Validate {
-        #[command(subcommand)]
-        subcommand: ValidateSubcommand,
     },
 
     /// Delete data from the database
@@ -109,10 +138,10 @@ pub enum Command {
     /// Undo changes to the database
     Undo {},
 
-    /// Redo changes to the database that have been undone
+    /// Redo changes to the database
     Redo {},
 
-    /// Show recent changes to the database
+    /// List changes to the database
     History {
         #[arg(long, value_name = "CONTEXT", action = ArgAction::Set,
               help = "Number of lines of redo / undo context (0 = infinite)",
@@ -120,10 +149,22 @@ pub enum Command {
         context: usize,
     },
 
-    /// Load data into the datanase
+    /// Validate data
+    Validate {
+        #[command(subcommand)]
+        subcommand: ValidateSubcommand,
+    },
+
+    /// Load data into the database
     Load {
         #[command(subcommand)]
         subcommand: LoadSubcommand,
+    },
+
+    /// Reload data into the database
+    Reload {
+        #[command(subcommand)]
+        subcommand: ReloadSubcommand,
     },
 
     /// Save the data
@@ -140,26 +181,15 @@ pub enum Command {
         subcommand: DropSubcommand,
     },
 
-    /// Run a Relatable server
-    Serve {
-        /// Server host address
-        #[arg(long, default_value="0.0.0.0", action = ArgAction::Set)]
-        host: String,
-
-        /// Server port
-        #[arg(long, default_value="0", action = ArgAction::Set)]
-        port: u16,
-
-        /// Instruct the server to exit after this many seconds. Defaults to 0, i.e., no timeout.
-        #[arg(long, default_value="0", action = ArgAction::Set)]
-        timeout: usize,
-    },
-
     /// Run Relatable as a CGI script
     Cgi {},
 
     /// Generate a demonstration database
     Demo {
+        /// Name of the demo to construct
+        #[arg(long, value_name = "NAME", action = ArgAction::Set, default_value="penguin")]
+        name: String,
+
         /// Overwrite an existing database
         #[arg(long, action = ArgAction::SetTrue)]
         force: bool,
@@ -168,6 +198,10 @@ pub enum Command {
               help = "Number of rows of demo data to generate",
               default_value_t = 1000)]
         size: usize,
+
+        /// Output LinkML schema for demo (do not initialize).
+        #[arg(long, value_name = "PATH", action = ArgAction::Set)]
+        linkml: Option<String>,
     },
 }
 
@@ -215,7 +249,7 @@ pub enum GetSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
 
         #[arg(value_name = "COLUMN", action = ArgAction::Set, help = COLUMN_HELP)]
         column: String,
@@ -230,7 +264,7 @@ pub enum SetSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
 
         #[arg(value_name = "COLUMN", action = ArgAction::Set, help = COLUMN_HELP)]
         column: String,
@@ -249,9 +283,10 @@ pub enum SetSubcommand {
 
 #[derive(Subcommand, Debug)]
 pub enum AddSubcommand {
+    /// Add one row to a table.
     Row {
         #[arg(long, action = ArgAction::Set)]
-        after_id: Option<u64>,
+        after_id: Option<RowID>,
 
         #[arg(value_name = "TABLE", action = ArgAction::Set, help = TABLE_HELP)]
         table: String,
@@ -271,10 +306,19 @@ pub enum AddSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
 
         #[arg(value_name = "COLUMN", action = ArgAction::Set, help = COLUMN_HELP)]
         column: String,
+    },
+
+    /// Append all the rows from a file to a table.
+    File {
+        #[arg(value_name = "TABLE", action = ArgAction::Set, help = TABLE_HELP)]
+        table: String,
+
+        #[arg(value_name = "PATH", action = ArgAction::Set, help = "A file path")]
+        path: String,
     },
 }
 
@@ -285,11 +329,11 @@ pub enum MoveSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
 
         #[arg(value_name = "AFTER", action = ArgAction::Set,
               help = "The ID of the row after which this one is to be moved")]
-        after: u64,
+        after: RowID,
     },
 }
 
@@ -307,7 +351,7 @@ pub enum ValidateSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
     },
 
     /// Validate the data in the given column of the given table
@@ -325,7 +369,7 @@ pub enum ValidateSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
 
         #[arg(value_name = "COLUMN", action = ArgAction::Set, help = COLUMN_HELP)]
         column: String,
@@ -339,7 +383,7 @@ pub enum DeleteSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: u64,
+        row: RowID,
     },
 
     Message {
@@ -360,7 +404,7 @@ pub enum DeleteSubcommand {
         table: String,
 
         #[arg(value_name = "ROW", action = ArgAction::Set, help = ROW_HELP)]
-        row: Option<u64>,
+        row: Option<RowID>,
 
         #[arg(value_name = "COLUMN", action = ArgAction::Set, help = COLUMN_HELP)]
         column: Option<String>,
@@ -388,17 +432,31 @@ pub enum LoadSubcommand {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum DropSubcommand {
-    Database {},
+pub enum ReloadSubcommand {
+    /// Reload one or more tables
+    Tables {
+        #[arg(long,
+              default_value = "full",
+              action = ArgAction::Set,
+              help = VALIDATION_LEVEL_HELP)
+        ]
+        validation_level: ValidationLevel,
+
+        #[arg(value_name = "PATH", num_args=1..,
+              action = ArgAction::Set,
+              help = "The path(s) to load from")]
+        paths: Vec<String>,
+    },
 }
 
-pub async fn init(cli: &Cli, force: &bool, path: Option<&str>) {
-    tracing::trace!("init({cli:?}, {force}, {path:?})");
-    match Relatable::init(force, path, &cli.caching).await {
-        Ok(_) => println!(
-            "Initialized a relatable database in '{}'",
-            Relatable::determine_db_path(path)
-        ),
+#[derive(Subcommand, Debug)]
+pub enum DropSubcommand {
+    Tables {},
+}
+
+pub async fn init(cli: &Cli, force: &bool) {
+    match RelatableBuilder::from_cli(cli).init(*force).await {
+        Ok(rltbl) => println!("Initialized a relatable database in '{}'", rltbl.connection),
         Err(err) => panic!("{err:?}"),
     }
 }
@@ -438,19 +496,17 @@ pub async fn print_table(
 
     // Initiate a rltbl instance, get the retrieve the Table struct corresponding to the given
     // table name and ensure that the text view on the table has been created.
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Error initializing a relatable instance");
 
     // Initialize a Select struct using the table struct:
-    let mut select = Select::from(table_name)
+    let select = Select::from(table_name)
         .filters(filters)
         .expect("Error constructing Select from filters")
         .limit(limit)
         .offset(offset);
-
-    // We will use the default view to retrieve the data:
-    select.view_name = format!("{table_name}_default_view");
 
     match format.to_lowercase().as_str() {
         "json" => {
@@ -488,6 +544,18 @@ pub async fn print_table(
                     .to_console()
             );
         }
+        "tsv" => {
+            println!(
+                "{}",
+                rltbl.fetch(&select).await.expect("Fetch error").to_tsv()
+            );
+        }
+        "csv" => {
+            println!(
+                "{}",
+                rltbl.fetch(&select).await.expect("Fetch error").to_csv()
+            );
+        }
         _ => unimplemented!("output format {format}"),
     };
 
@@ -503,120 +571,64 @@ pub async fn print_table(
 /// Print rows of a table, without column header.
 pub async fn print_rows(cli: &Cli, table_name: &str, limit: &usize, offset: &usize) {
     tracing::trace!("print_rows({cli:?}, {table_name}, {limit}, {offset})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     let select = Select::from(table_name).limit(limit).offset(offset);
-    let rows = rltbl
-        .fetch_rows(&select)
-        .await
-        .expect("Fetch error")
-        .vec_into();
-    print_text(&rows);
+    let rows = rltbl.fetch_rows(&select).await.expect("Fetch error");
+    let lines: Vec<Vec<String>> = rows
+        .into_iter()
+        .map(|row| {
+            row.values()
+                .map(|value| match value {
+                    JsonValue::String(string) => string.to_string(),
+                    JsonValue::Null => String::new(),
+                    _ => value.to_string(),
+                })
+                .collect::<Vec<String>>()
+        })
+        .collect();
+    print_text(&lines);
 }
 
 /// Print the value of the given column of the given row of the given table
-pub async fn print_value(cli: &Cli, table: &str, row: u64, column: &str) {
+pub async fn print_value(cli: &Cli, table: &str, row: RowID, column: &str) {
     tracing::trace!("print_value({cli:?}, {table}, {row}, {column})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-    let statement = format!(
-        r#"SELECT "{column}" FROM "{table}" WHERE _id = {sql_param}"#,
-        sql_param = sql::SqlParam::new(&rltbl.connection.kind()).next(),
-    );
-    let params = json!([row]);
-    if let Some(value) = rltbl
-        .connection
-        .query_value(&statement, Some(&params))
+    let statement = format!(r#"SELECT "{column}" FROM "{table}" WHERE _id = $1"#,);
+    let text = rltbl
+        .pool
+        .query(&statement, [row])
         .await
         .expect("Error querying value")
-    {
-        let text = match value {
-            JsonValue::String(value) => value.to_string(),
-            value => format!("{value}"),
-        };
-        println!("{text}");
-    }
+        .value()
+        .expect("Error querying value")
+        .to_string();
+    println!("{text}");
 }
 
 /// Print the change history for the user associated with the given context
 pub async fn print_history(cli: &Cli, context: usize) {
     tracing::trace!("print_history({cli:?}, {context})");
-    fn get_content_as_string(change_json: &JsonRow) -> String {
-        let content = change_json.get_string("content").expect("No content found");
-        let content = Change::many_from_str(&content).expect("Could not parse content");
-        content
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
     let user = get_username(&cli);
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-    let history = rltbl
-        .get_user_history(
-            &user,
-            match context {
-                0 => None,
-                _ => Some(context),
-            },
-        )
+
+    let lines = rltbl
+        .get_user_history_strings(&user, context)
         .await
         .expect("Could not get history");
-
-    let (undoable_changes, mut redoable_changes) = (
-        history.changes_done_stack.clone(),
-        history.changes_undone_stack.clone(),
-    );
-
-    let next_redo = match redoable_changes.len() {
-        0 => 0,
-        _ => redoable_changes[0]
-            .get_unsigned("change_id")
-            .expect("No change_id found"),
-    };
-    redoable_changes.reverse();
-    for (i, change) in redoable_changes.iter().enumerate() {
-        if i > context {
-            break;
-        }
-        let change_id = change
-            .get_unsigned("change_id")
-            .expect("No change_id found");
-        let action = change.get_string("action").expect("No action found");
-        if change_id == next_redo {
-            let change_content = get_content_as_string(change);
-            println!("▲ {change_content} (action #{change_id}, {action})");
-        } else {
-            let change_content = get_content_as_string(change);
-            println!("  {change_content} (action #{change_id}, {action})");
-        }
-    }
-    let next_undo = match undoable_changes.len() {
-        0 => 0,
-        _ => undoable_changes[0]
-            .get_unsigned("change_id")
-            .expect("No change_id found"),
-    };
-    for (i, change) in undoable_changes.iter().enumerate() {
-        if i > context {
-            break;
-        }
-        let change_id = change
-            .get_unsigned("change_id")
-            .expect("No change_id found");
-        let action = change.get_string("action").expect("No action found");
-        if change_id == next_undo {
-            let change_content = get_content_as_string(change);
-            let line = format!("▼ {change_content} (action #{change_id}, {action})");
+    for line in lines {
+        if line.starts_with("▲") || line.starts_with("▼") {
             println!("{}", Style::new().bold().paint(line));
         } else {
-            let change_content = get_content_as_string(change);
-            println!("  {change_content} (action #{change_id}, {action})");
+            println!("{}", line);
         }
     }
 }
@@ -636,45 +648,21 @@ pub fn get_username(cli: &Cli) -> String {
 pub async fn set_value(
     cli: &Cli,
     table: &str,
-    row: u64,
+    row: RowID,
     column: &str,
     value: &str,
     validation_level: &ValidationLevel,
 ) {
     tracing::trace!("set_value({cli:?}, {table}, {row}, {column}, {value}, {validation_level:?})");
-    let mut rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let mut rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     rltbl.validation_level = *validation_level;
 
-    // Fetch the current value from the db:
-    let sql = format!(
-        r#"SELECT "{column}" FROM "{table}" WHERE "_id" = {sql_param}"#,
-        sql_param = SqlParam::new(&rltbl.connection.kind()).next()
-    );
-    let params = json!([row]);
-    let before = rltbl
-        .connection
-        .query_value(&sql, Some(&params))
-        .await
-        .expect("Error getting value")
-        .expect("No value found");
     let after = serde_json::from_str::<JsonValue>(value).unwrap_or(json!(value));
-
-    // Apply the change to the new value:
     let num_changes = rltbl
-        .set_values(&ChangeSet {
-            user: get_username(&cli),
-            action: ChangeAction::Do,
-            table: table.to_string(),
-            description: "Set one value".to_string(),
-            changes: vec![Change::Update {
-                row,
-                column: column.to_string(),
-                before: before,
-                after: after,
-            }],
-        })
+        .set_value(&get_username(&cli), table, row, column, &after)
         .await
         .expect("Error setting values")
         .changes
@@ -692,12 +680,11 @@ pub fn input_json_row() -> JsonRow {
     io::stdin()
         .read_line(&mut json_row)
         .expect("Error reading from STDIN");
-    let json_row = serde_json::from_str::<JsonValue>(&json_row)
+    serde_json::from_str::<JsonValue>(&json_row)
         .expect(&format!("Invalid JSON: {json_row}"))
         .as_object()
         .expect(&format!("{json_row} is not a JSON object"))
-        .clone();
-    JsonRow { content: json_row }
+        .clone()
 }
 
 /// Prompt the user for a value of the given column
@@ -715,31 +702,35 @@ pub fn prompt_for_column_value(column: &str) -> JsonValue {
 pub async fn prompt_for_json_message(
     rltbl: &Relatable,
     table: &str,
-    row: u64,
+    row: RowID,
     column: &str,
 ) -> Result<JsonRow> {
-    tracing::trace!("prompt_for_json_message({rltbl:?}, {table}, {row}, {column})");
-    let columns = rltbl
-        .fetch_columns("message")
-        .await?
+    let columns: Vec<String> = rltbl
+        .message_table()
+        .columns()
         .iter()
-        .filter(|c| !["message_id", "added_by"].contains(&c.name.as_str()))
-        .map(|c| c.name.to_string())
-        .collect::<Vec<_>>();
-    let columns = columns.iter().map(|c| c.as_str()).collect::<Vec<_>>();
-    let mut json_row = JsonRow::from_strings(&columns);
+        .map(|c| c.column.clone())
+        .skip(6)
+        .collect();
 
-    json_row.content.insert("table".to_string(), json!(table));
-    json_row.content.insert("row".to_string(), json!(row));
-    json_row.content.insert("column".to_string(), json!(column));
-    tracing::debug!("Received json row from user input: {json_row:?}");
+    let mut json_row = JsonRow::new();
+    json_row.insert("table".to_string(), json!(table));
+    json_row.insert("row".to_string(), json!(row));
+    json_row.insert("column".to_string(), json!(column));
+
+    let statement = format!(r#"SELECT "{column}" FROM "{table}" WHERE _id = $1"#,);
+    let value = rltbl
+        .pool
+        .query(&statement, [row])
+        .await
+        .expect("Error querying value")
+        .value()
+        .expect("Error querying value")
+        .to_string();
+    json_row.insert("value".to_string(), json!(value));
 
     for column in columns {
-        if let Some(JsonValue::Null) = json_row.content.get(column) {
-            json_row
-                .content
-                .insert(column.to_string(), prompt_for_column_value(&column));
-        }
+        json_row.insert(column.to_string(), prompt_for_column_value(&column));
     }
 
     Ok(json_row)
@@ -747,19 +738,15 @@ pub async fn prompt_for_json_message(
 
 pub async fn prompt_for_json_row(rltbl: &Relatable, table_name: &str) -> Result<JsonRow> {
     tracing::trace!("prompt_for_json_row({rltbl:?}, {table_name})");
-    let columns = rltbl
-        .fetch_columns(table_name)
-        .await?
-        .iter()
-        .map(|c| c.name.to_string())
-        .collect::<Vec<_>>();
-    let columns = columns.iter().map(|c| c.as_str()).collect::<Vec<_>>();
-    let mut json_row = JsonRow::from_strings(&columns);
+    let schema = rltbl.schema().await?;
+    let columns: Vec<String> = schema.columns(table_name).into_keys().cloned().collect();
+    let mut json_row = JsonRow::new();
+    for column in &columns {
+        json_row.insert(column.to_string(), json!(r#""""#));
+    }
 
     for column in &columns {
-        json_row
-            .content
-            .insert(column.to_string(), prompt_for_column_value(&column));
+        json_row.insert(column.to_string(), prompt_for_column_value(&column));
     }
 
     Ok(json_row)
@@ -768,9 +755,10 @@ pub async fn prompt_for_json_row(rltbl: &Relatable, table_name: &str) -> Result<
 /// Use Relatable, in conformity with the given command-line parameters, to add a row representing
 /// a [Message](rltbl::table::Message) to the message table. The details of the message are read
 /// from STDIN, either interactively or in JSON format.
-pub async fn add_message(cli: &Cli, table: &str, row: u64, column: &str) {
+pub async fn add_message(cli: &Cli, table: &str, row: RowID, column: &str) {
     tracing::trace!("add_message({cli:?}, {table:?}, {row:?}, {column:?})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     let json_message = match &cli.input {
@@ -781,34 +769,44 @@ pub async fn add_message(cli: &Cli, table: &str, row: u64, column: &str) {
             .expect("Error getting user input"),
     };
 
-    if json_message.content.is_empty() {
+    if json_message.is_empty() {
         panic!("Refusing to insert an empty message to the database");
     }
 
     let value = json!(json_message
-        .content
         .get("value")
         .and_then(|m| m.as_str())
-        .expect("The field 'value' (type: string) is required."));
+        .unwrap_or_default());
     let level = json_message
-        .content
         .get("level")
         .and_then(|l| l.as_str())
         .expect("The field 'level' (type: string) is required.");
     let rule = json_message
-        .content
         .get("rule")
         .and_then(|r| r.as_str())
         .expect("The field 'rule' (type: string) is required.");
     let message = json_message
-        .content
         .get("message")
         .and_then(|m| m.as_str())
         .expect("The field 'message' (type: string) is required.");
+    let suggestion = json_message
+        .get("suggestion")
+        .and_then(|m| m.as_str())
+        .unwrap_or_default();
 
     let user = get_username(&cli);
     let (mid, message) = rltbl
-        .add_message(&user, table, row, column, &value, &level, &rule, &message)
+        .add_message(
+            &user,
+            table,
+            row,
+            column,
+            &value,
+            &level,
+            &rule,
+            &message,
+            &suggestion,
+        )
         .await
         .expect("Error adding row");
     tracing::info!("Added message (ID: {mid}) {message:?}");
@@ -819,11 +817,12 @@ pub async fn add_message(cli: &Cli, table: &str, row: u64, column: &str) {
 pub async fn add_row(
     cli: &Cli,
     table: &str,
-    after_id: Option<u64>,
+    after_id: Option<RowID>,
     validation_level: &ValidationLevel,
 ) {
     tracing::trace!("add_row({cli:?}, {table}, {after_id:?}, {validation_level:?})");
-    let mut rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let mut rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     rltbl.validation_level = *validation_level;
@@ -836,130 +835,93 @@ pub async fn add_row(
             .expect("Error getting user input"),
     };
 
-    if json_row.content.is_empty() {
+    if json_row.is_empty() {
         panic!("Cannot insert an empty row to the database");
     }
 
     let user = get_username(&cli);
-    let row = rltbl
-        .add_row(table, &user, after_id, &json_row)
+    rltbl
+        .add_row(&user, table, after_id, &json_row)
         .await
         .expect("Error adding row");
-    tracing::info!("Added row {}", row.order);
+    // tracing::info!("Added row {}", row.order);
 }
 
 /// Move the given row after the row whose id is `after_id`.
-pub async fn move_row(cli: &Cli, table: &str, row: u64, after_id: u64) {
+pub async fn move_row(cli: &Cli, table: &str, row: RowID, after_id: RowID) {
     tracing::trace!("move_row({cli:?}, {table}, {row}, {after_id})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     let user = get_username(&cli);
-    let new_order = rltbl
-        .move_row(table, &user, row, after_id)
+    rltbl
+        .move_row(&user, table, row, after_id)
         .await
         .expect("Failed to move row");
-    if new_order > 0 {
-        tracing::info!("Moved row {row} after row {after_id}");
-    } else {
-        std::process::exit(1);
-    }
 }
 
 /// Validate the given row in the given table
-pub async fn validate_row(cli: &Cli, table_name: &str, row: &u64) {
-    tracing::trace!("validate_row({cli:?}, {table_name}, {row})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+pub async fn validate_row(cli: &Cli, table_name: &str, row: &RowID) {
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-
-    let table = Table::get_table(table_name, &rltbl)
-        .await
-        .expect("Error getting table");
-
     rltbl
-        .validate_row(&table, row)
+        .validate_row(table_name, row)
         .await
         .expect("Error while validating row");
-    tracing::info!("Validated row {row} of table '{table_name}'");
 }
 
 /// Validate the given table
 pub async fn validate_table(cli: &Cli, table_name: &str) {
-    tracing::trace!("validate_table({cli:?}, {table_name}, {table_name})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-
-    let table = Table::get_table(table_name, &rltbl)
-        .await
-        .expect("Error getting table");
-
     rltbl
-        .validate_table(&table)
+        .validate_table(table_name)
         .await
         .expect("Error while validating table");
-    tracing::info!("Validated table '{table_name}'");
 }
 
 /// Validate the given column
 pub async fn validate_column(cli: &Cli, table_name: &str, column_name: &str) {
-    tracing::trace!("validate_column({cli:?}, {table_name}, {column_name})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-
-    let table = Table::get_table(table_name, &rltbl)
-        .await
-        .expect("Error getting table");
-    let column = table.columns.get(column_name).expect(&format!(
-        "Column '{column_name}' not found in table '{table_name}'"
-    ));
-
     rltbl
-        .validate_column(column)
+        .validate_column(table_name, column_name)
         .await
         .expect("Error while validating column");
-    tracing::info!("Validated column '{column_name}' of table '{table_name}'");
 }
 
 /// Validate the value of the given column, row, and table
-pub async fn validate_value(cli: &Cli, table_name: &str, row: &u64, column_name: &str) {
+pub async fn validate_value(cli: &Cli, table_name: &str, row: &RowID, column_name: &str) {
     tracing::trace!("validate_value({cli:?}, {table_name}, {row}, {column_name})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-
-    let table = Table::get_table(table_name, &rltbl)
-        .await
-        .expect("Error getting table");
-    let column = table.columns.get(column_name).expect(&format!(
-        "Column '{column_name}' not found in table '{table_name}'"
-    ));
-
     rltbl
-        .validate_value(column, row)
+        .validate_value(table_name, column_name, row)
         .await
         .expect("Error while validating value");
-    tracing::info!("Validated value of column '{column_name}' of table '{table_name}'");
 }
 
 /// Delete the given row in the given table
-pub async fn delete_row(cli: &Cli, table: &str, row: u64) {
+pub async fn delete_row(cli: &Cli, table: &str, row: RowID) {
     tracing::trace!("delete_row({cli:?}, {table}, {row})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     let user = get_username(&cli);
-    let num_deleted = rltbl
-        .delete_row(table, &user, row)
+    rltbl
+        .delete_row(&user, table, row)
         .await
         .expect("Failed to delete row");
-    if num_deleted > 0 {
-        tracing::info!("Deleted row {row}");
-    } else {
-        std::process::exit(1);
-    }
 }
 
 /// Delete messages from the message table for the given table, optionally filtering by rule,
@@ -969,17 +931,22 @@ pub async fn delete_message(
     target_rule: Option<&str>,
     target_user: Option<&str>,
     table: &str,
-    row: Option<u64>,
+    row: Option<RowID>,
     column: Option<&str>,
 ) {
     tracing::trace!(
         "delete_message({cli:?}, {target_rule:?}, {target_user:?}, {table}, {row:?}, {column:?})"
     );
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connectg error");
+    let rows = match &row {
+        Some(row) => vec![row],
+        None => Vec::new(),
+    };
     let num_deleted = rltbl
-        .delete_message(table, row, column, target_rule, target_user)
+        .delete_message(table, &rows, column, target_rule, target_user)
         .await
         .expect("Failed to delete message");
     if num_deleted > 0 {
@@ -992,7 +959,8 @@ pub async fn delete_message(
 /// Undo the last change
 pub async fn undo(cli: &Cli) {
     tracing::trace!("undo({cli:?})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     let user = get_username(&cli);
@@ -1006,7 +974,8 @@ pub async fn undo(cli: &Cli) {
 /// Redo the last change
 pub async fn redo(cli: &Cli) {
     tracing::trace!("redo({cli:?})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     let user = get_username(&cli);
@@ -1027,7 +996,8 @@ pub async fn load_tables(
 ) {
     tracing::trace!("load_tables({cli:?}, {paths:?}, {force}, {validation_level:?})");
 
-    let mut rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let mut rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     rltbl.validation_level = *validation_level;
@@ -1040,52 +1010,192 @@ pub async fn load_tables(
 /// Load the table at the given path
 pub async fn load_table(cli: &Cli, path: &str, force: bool, rltbl: &Relatable) {
     tracing::trace!("load_table({cli:?}, {path}, {force}, {rltbl:?})");
-    // We will use this pattern to normalize the table name:
-    let pattern = Regex::new(r#"[^0-9a-zA-Z_]+"#).expect("Invalid regex pattern");
-    let table = Path::new(path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .expect("Error writing to path");
-    let table = pattern.replace_all(table, "_").to_string();
-    // Now replace any trailing or leading underscores:
-    let table = table.trim_end_matches("_");
-    let table = table.trim_start_matches("_");
+    let table = rltbl.load_table(path, force).await.expect("load table");
+    tracing::info!("Loaded table '{}'", table.name());
+}
 
-    rltbl.load_table(&table, path, force).await;
-    tracing::info!("Loaded table '{table}'");
+/// Load the tables at the given paths. Use validation_level to determine how to validate rows
+/// as they are being loaded.
+pub async fn reload_tables(cli: &Cli, paths: &Vec<String>, validation_level: &ValidationLevel) {
+    tracing::trace!("reload_tables({cli:?}, {paths:?}, {validation_level:?})");
+
+    let mut rltbl = RelatableBuilder::from_cli(cli)
+        .build()
+        .await
+        .expect("Connect error");
+    rltbl.validation_level = *validation_level;
+
+    for path in paths {
+        reload_table(cli, &path, &rltbl)
+            .await
+            .expect("reload table");
+    }
+}
+
+/// Load the table at the given path
+pub async fn reload_table(cli: &Cli, path: &str, rltbl: &Relatable) -> Result<()> {
+    tracing::trace!("reload_table({cli:?}, {path}, {rltbl:?})");
+    let table_name = Path::new(path)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    if path.ends_with(".xlsx") {
+        println!("Excel file! {path}");
+        let mut workbook: Xlsx<_> = open_workbook(path)?;
+        for sheet in workbook.sheet_names() {
+            println!("Sheet {sheet}");
+            if let Ok(range) = workbook.worksheet_range(&sheet) {
+                let mut rows = range.rows();
+                let header_row = rows.next().expect("a header row");
+                let mut headers = Vec::new();
+                for data in header_row {
+                    match data {
+                        XlsxData::String(string) => headers.push(string.clone()),
+                        _ => panic!("Header must contain only strings"),
+                    };
+                }
+                // println!("header {headers:?}");
+
+                let mut user_rows = Vec::new();
+                for row in rows {
+                    // println!("Row {row:?}");
+                    let mut values = Vec::new();
+                    for data in row {
+                        let value = match data {
+                            XlsxData::Int(i64) => DbValue::BigInteger(*i64),
+                            // WARN: This is a hack!
+                            XlsxData::Float(f64) => DbValue::BigInteger(*f64 as i64),
+                            // XlsxData::Float(f64) => DbValue::BigReal(*f64),
+                            XlsxData::String(string) => DbValue::Text(string.clone()),
+                            XlsxData::Bool(bool) => DbValue::Boolean(*bool),
+                            XlsxData::DateTime(_) => todo!(),
+                            XlsxData::DateTimeIso(string) => DbValue::Text(string.clone()),
+                            XlsxData::DurationIso(string) => DbValue::Text(string.clone()),
+                            XlsxData::Error(_) => todo!(),
+                            XlsxData::Empty => DbValue::Null,
+                        };
+                        values.push(value);
+                    }
+                    let user_row = UserRow {
+                        map: IndexMap::from_iter(zip(headers.clone(), values)),
+                    };
+                    // println!("UserRow {user_row:?}");
+                    user_rows.push(user_row);
+                }
+
+                let table = rltbl.get_table(&sheet).await?;
+                table.drop().await?;
+                table.create().await?;
+
+                let user_rows = UserRows { rows: user_rows };
+                table.append(user_rows).await?;
+
+                if rltbl.validation_level == ValidationLevel::Full {
+                    let schema = rltbl.schema().await?;
+                    rltbl
+                        .validate_table(&sheet)
+                        .await
+                        .expect("Error validating table");
+                    let dependent_tables = schema.dependent_tables(&sheet);
+                    for table in &dependent_tables {
+                        tracing::debug!("Validating dependent table '{}'", table.name);
+                        rltbl
+                            .validate_structure_for_table(&schema, &sheet)
+                            .await
+                            .expect("Error validating table");
+                    }
+                }
+            }
+        }
+    } else if path.ends_with(".owl") {
+        let table = rltbl.get_table(&table_name).await?;
+        let user_rows = read_owl(path)?;
+        table.drop().await?;
+        table.create().await?;
+        table.append(user_rows).await?;
+    } else {
+        let table = rltbl
+            .reload_table(&table_name, path)
+            .await
+            .expect("reload table");
+        tracing::info!("Reloaded table '{}'", table.name());
+    }
+
+    Ok(())
+}
+
+async fn add_file(cli: &Cli, table: &str, path: &str) {
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
+        .await
+        .expect("Connect error");
+
+    if path.ends_with(".owl") {
+        let table = rltbl.get_table(&table).await.expect("table to exist");
+        let user_rows = read_owl(path).expect("OWL file to exist");
+        table.append(user_rows).await.expect("append TabLD rows");
+    } else {
+        todo!();
+    }
+}
+
+fn read_owl(path: &str) -> Result<UserRows> {
+    let rdfxml_input = std::fs::read_to_string(path)?;
+    let graph = tabld::rdfxml::read(&rdfxml_input)?;
+
+    let user_rows = UserRows {
+        rows: graph
+            .triples()
+            .iter()
+            .map(|triple| UserRow {
+                map: IndexMap::from_iter(
+                    [
+                        ("subject", triple.subject.clone()),
+                        ("predicate", triple.predicate.clone()),
+                        ("object", triple.object.object()),
+                        ("datatype", triple.object.datatype()),
+                        ("annotation", triple.object.annotation()),
+                    ]
+                    .map(|(k, v)| (k.into(), v.into())),
+                ),
+            })
+            .collect(),
+    };
+    Ok(user_rows)
 }
 
 /// Save all of the tables to their configured locations, or to save_dir if it is given.
 pub async fn save_all(cli: &Cli, save_dir: Option<&str>) {
     tracing::trace!("save_all({cli:?})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
     rltbl.save_all(save_dir).await.expect("Error saving all");
 }
 
 /// Drop all of the data tables and meta tables from the database
-pub async fn drop_database(cli: &Cli) {
-    tracing::trace!("drop_database({cli:?})");
-    let rltbl = Relatable::connect(cli.database.as_deref(), &cli.caching)
+pub async fn drop_tables(cli: &Cli) {
+    tracing::trace!("drop_tables({cli:?})");
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .build()
         .await
         .expect("Connect error");
-    rltbl
-        .drop_database()
-        .await
-        .expect("Error dropping database");
+    rltbl.drop_tables().await.expect("Error dropping tables");
 }
 
 /// Build a demonstration database
 pub async fn build_demo(cli: &Cli, force: &bool, size: usize) {
     tracing::trace!("build_demo({cli:?}, {force}, {size})");
-    Relatable::build_demo(cli.database.as_deref(), force, size, &cli.caching)
+    let rltbl = RelatableBuilder::from_cli(cli)
+        .init(*force)
+        .await
+        .expect("Connect error");
+    crate::demo::build_demo(&rltbl, force, size)
         .await
         .expect("Error building demonstration database");
-    println!(
-        "Created a demonstration database in '{}'",
-        Relatable::determine_db_path(cli.database.as_deref())
-    );
+    println!("Created a demonstration database in '{}'", rltbl.connection);
 }
 
 pub async fn process_command() {
@@ -1110,7 +1220,7 @@ pub async fn process_command() {
     tracing::debug!("CLI {cli:?}");
 
     match &cli.command {
-        Command::Init { force } => init(&cli, force, cli.database.as_deref()).await,
+        Command::Init { force, .. } => init(&cli, force).await,
         Command::Get { subcommand } => match subcommand {
             GetSubcommand::Table {
                 table,
@@ -1146,6 +1256,7 @@ pub async fn process_command() {
             AddSubcommand::Message { table, row, column } => {
                 add_message(&cli, table, *row, column).await
             }
+            AddSubcommand::File { table, path } => add_file(&cli, table, path).await,
         },
         Command::Move { subcommand } => match subcommand {
             MoveSubcommand::Row { table, row, after } => move_row(&cli, table, *row, *after).await,
@@ -1190,18 +1301,51 @@ pub async fn process_command() {
                 validation_level,
             } => load_tables(&cli, paths, *force, validation_level).await,
         },
+        Command::Reload { subcommand } => match subcommand {
+            ReloadSubcommand::Tables {
+                paths,
+                validation_level,
+            } => reload_tables(&cli, paths, validation_level).await,
+        },
         Command::Save { save_dir } => save_all(&cli, save_dir.as_deref()).await,
         Command::Drop { subcommand } => match subcommand {
-            DropSubcommand::Database {} => drop_database(&cli).await,
+            DropSubcommand::Tables {} => drop_tables(&cli).await,
         },
         Command::Serve {
             host,
             port,
             timeout,
+            ..
         } => serve(&cli, host, port, timeout)
             .await
             .expect("Operation: 'serve' failed"),
         Command::Cgi {} => serve_cgi().await,
-        Command::Demo { force, size } => build_demo(&cli, force, *size).await,
+        Command::Demo {
+            name,
+            force,
+            size,
+            linkml,
+        } => match name.as_str() {
+            "vaccine" => {
+                let dataset = crate::demo::vaccine::Dataset::generate(1, *size as u32);
+                match linkml {
+                    Some(path) => {
+                        let linkml = dataset.linkml();
+                        // println!("Output LinkML to {path}: {linkml}");
+                        let mut file = std::fs::File::create(path).expect("create file");
+                        file.write(linkml.as_bytes()).expect("write to file");
+                    }
+                    None => {
+                        let rltbl = RelatableBuilder::new()
+                            .env()
+                            .init(*force)
+                            .await
+                            .expect("init Relatable");
+                        dataset.build(&rltbl).await.expect("init vaccine demo");
+                    }
+                }
+            }
+            _ => build_demo(&cli, force, *size).await,
+        },
     }
 }
