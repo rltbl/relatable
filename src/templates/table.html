@@ -129,10 +129,10 @@
       .then(data => {
         // console.log("tab count result", tab, data);
         try {
-          document.getElementById("tab-" + tab['table'] + "-count").innerHTML = data;
+          document.getElementById("tab-" + tab['table'] + "-count").innerHTML = data.toLocaleString();
         } catch (e) { }
         try {
-          document.getElementById("tab-group-" + tab['table'] + "-count").innerHTML = data;
+          document.getElementById("tab-group-" + tab['table'] + "-count").innerHTML = data.toLocaleString();
         } catch (e) { }
       });
   }
