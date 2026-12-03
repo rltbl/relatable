@@ -1,0 +1,7 @@
+[codespell]
+# Ref: https://github.com/codespell-project/codespell#using-a-config-file
+skip = .git,.git-meta,.gitignore,.gitattributes,.*cache,.venv,target,node_modules,*/build/*,package-lock.json,./src/resources/main.js,Cargo.lock,*.css,*.svg,*.pdf,*.min.*,.npm,.codespellrc
+check-hidden = true
+# ignore-regex =
+# notin - Filter::NotIn enum variant in src/select.rs
+ignore-words-list = notin
