@@ -26,6 +26,5 @@ jobs:
       - name: Run tests
         env:
           RLTBL_TEST_CONNECTION: postgresql:///rltbl_db
-          RLTBL_CONNECTION: postgresql:///rltbl_db
         run: |
           cargo test
