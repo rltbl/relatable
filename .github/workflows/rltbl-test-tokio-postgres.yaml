@@ -24,6 +24,7 @@ jobs:
         run: |
           sudo su - postgres -c "createuser runner"
           sudo su - postgres -c "createdb -O runner rltbl_db"
+          sudo su - postgres -c "echo 'ALTER USER runner CREATEDB;' | psql postgres"
       - name: Check out repository code
         uses: actions/checkout@v3
       - name: Run tests
